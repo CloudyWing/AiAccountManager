@@ -8,6 +8,10 @@ namespace CloudyWing.AiAccountManager.Desktop;
 /// 之後的重建要求會全部停在 pending。
 /// </remarks>
 public static class WebViewRouteRestorer {
+    // WaitAsync 與 Task.Delay 會把等待時間捨去到整數毫秒，不足 1 毫秒時立即返回，
+    // 剩餘時間低於此值仍繼續嘗試會在期限前空轉耗盡嘗試次數。
+    private static readonly TimeSpan MinimumWait = TimeSpan.FromMilliseconds(1);
+
     /// <summary>
     /// 導回頁面的時間設定。
     /// </summary>
@@ -53,7 +57,7 @@ public static class WebViewRouteRestorer {
                 }
 
                 TimeSpan remaining = deadline - DateTimeOffset.UtcNow;
-                if (remaining <= TimeSpan.Zero) {
+                if (remaining < MinimumWait) {
                     log("rebuild.route-restore-failed:deadline-exceeded");
                     return;
                 }
@@ -93,9 +97,9 @@ public static class WebViewRouteRestorer {
     /// </summary>
     /// <param name="remaining">距離整體期限的剩餘時間。</param>
     /// <param name="retryDelay">等待時間上限。</param>
-    /// <returns>等待時間，不超過剩餘時間；期限已到時為 null。</returns>
+    /// <returns>等待時間，不超過剩餘時間；期限已到或剩餘不足 1 毫秒時為 null。</returns>
     public static TimeSpan? GetRetryDelay(TimeSpan remaining, TimeSpan retryDelay) {
-        if (remaining <= TimeSpan.Zero) {
+        if (remaining < MinimumWait) {
             return null;
         }
 
