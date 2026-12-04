@@ -27,7 +27,8 @@
 
 ### Documentation
 
-- README 與 docs/packaging.md 的封裝範例版號更新為 0.4.1。
+- 「解除安裝後重新安裝顯示已安裝」的疑難排解由 docs/packaging.md 移到 README。
+- docs/packaging.md 移除封裝腳本的內部步驟與 Windows Sandbox 驗證步驟，README 與 docs/packaging.md 的封裝範例版號改為 `<version>`。
 
 ## v0.4.0 (2026-11-13)
 
