@@ -17,5 +17,11 @@ public enum ClaudeSessionHistoryCleanupIntent {
     /// <summary>
     /// 清理 journal 階段為 CommittedCleanupPending 的 history 交易。
     /// </summary>
-    Committed
+    Committed,
+
+    /// <summary>
+    /// 清理 journal 已記錄復原驗證完成（RestoreVerified）的 history 交易。復原後目標 history 可能已被合法改寫，
+    /// 清理不再要求目標回到交易前內容。
+    /// </summary>
+    RestoreVerified
 }

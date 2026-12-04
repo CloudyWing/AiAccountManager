@@ -26,6 +26,37 @@ public sealed class RouteRestoreTimingTests {
         Assert.That(delay, Is.Null);
     }
 
+    [TestCase(1)]
+    [TestCase(9999)]
+    public void GetRetryDelay_RemainingBelowOneMillisecond_ReturnsNull(long remainingTicks) {
+        TimeSpan? delay = WebViewRouteRestorer.GetRetryDelay(TimeSpan.FromTicks(remainingTicks), RetryDelay);
+
+        Assert.That(delay, Is.Null);
+    }
+
+    [Test]
+    public async Task RestoreAsync_DeadlineBelowOneMillisecond_StopsWithoutConsumingAttempts() {
+        List<string> logs = [];
+        int dispatches = 0;
+
+        await WebViewRouteRestorer.RestoreAsync(
+            () => true,
+            _ => {
+                dispatches++;
+                return new TaskCompletionSource<bool>().Task;
+            },
+            new WebViewRouteRestorer.Timing(
+                TimeSpan.FromTicks(9999), TimeSpan.FromMilliseconds(80), TimeSpan.FromMilliseconds(100), 50
+            ),
+            logs.Add
+        );
+
+        Assert.Multiple(() => {
+            Assert.That(logs, Is.EqualTo(new[] { "rebuild.route-restore-failed:deadline-exceeded" }));
+            Assert.That(dispatches, Is.Zero);
+        });
+    }
+
     [Test]
     public async Task RestoreAsync_DispatchSucceeds_NavigatesOnce() {
         List<string> logs = [];

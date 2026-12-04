@@ -163,6 +163,8 @@ internal sealed class ClaudeTestAccountRepository : IClaudeAccountRepository {
 
     public bool ThrowOnCommittedTransactionSave { get; set; }
 
+    public bool ThrowOnRolledBackTransactionSave { get; set; }
+
     public Func<CancellationToken, Task>? BeforeSaveProfileAsync { get; set; }
 
     public string CatalogHash => $"catalog-{version}";
@@ -268,6 +270,11 @@ internal sealed class ClaudeTestAccountRepository : IClaudeAccountRepository {
         if (ThrowOnCommittedTransactionSave
             && transaction.CurrentStage == ClaudeSwitchTransaction.Stage.Committed) {
             throw new IOException("Synthetic committed journal update failure.");
+        }
+
+        if (ThrowOnRolledBackTransactionSave
+            && transaction.CurrentStage == ClaudeSwitchTransaction.Stage.RolledBack) {
+            throw new IOException("Synthetic rolled-back journal update failure.");
         }
 
         if (Transaction is ClaudeSwitchTransaction current
@@ -386,6 +393,8 @@ internal sealed class ClaudeTestProfileStore : IClaudeDesktopProfileStore {
 
     public List<string> Operations { get; } = [];
 
+    public List<bool> ReplaceExternalLiveChangesRequests { get; } = [];
+
     public int ReadCurrentCallCount { get; private set; }
 
     public int RestoreCallCount { get; private set; }
@@ -393,6 +402,8 @@ internal sealed class ClaudeTestProfileStore : IClaudeDesktopProfileStore {
     public bool ThrowOnRead { get; set; }
 
     public bool ThrowOnRestore { get; set; }
+
+    public bool ThrowOnRestoreTransaction { get; set; }
 
     public bool SnapshotLeaseValidationResult { get; set; } = true;
 
@@ -509,11 +520,41 @@ internal sealed class ClaudeTestProfileStore : IClaudeDesktopProfileStore {
     public Task RestoreTransactionAsync(
         IClaudeDesktopInstallationLocator.Installation installation,
         Guid transactionId,
+        bool replaceExternalLiveChanges,
         CancellationToken cancellationToken
     ) {
         cancellationToken.ThrowIfCancellationRequested();
+        ReplaceExternalLiveChangesRequests.Add(replaceExternalLiveChanges);
         Operations.Add("restore-transaction");
+        if (ThrowOnRestoreTransaction) {
+            throw new IOException("Synthetic restore transaction failure.");
+        }
+
         return RestoreAsync(installation, transactions[transactionId].Before, cancellationToken);
+    }
+
+    public Task RestoreTransactionCookiesAsync(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        Guid transactionId,
+        CancellationToken cancellationToken
+    ) {
+        cancellationToken.ThrowIfCancellationRequested();
+        Operations.Add("restore-transaction-cookies");
+        if (ThrowOnRestoreTransaction) {
+            throw new IOException("Synthetic restore transaction failure.");
+        }
+
+        // 只還原 Cookie 與 sidecar；config 維持 live 內容，與實際交易的保留行為一致。
+        ClaudeAccountProfile.DesktopSnapshot before = transactions[transactionId].Before;
+        ClaudeAccountProfile.DesktopSnapshot live = CurrentSnapshot
+            ?? throw new InvalidOperationException("No synthetic live snapshot was set.");
+        CurrentSnapshot = live with {
+            Cookies = before.Cookies,
+            CookieJournal = before.CookieJournal,
+            CookieWriteAheadLog = before.CookieWriteAheadLog,
+            CookieSharedMemory = before.CookieSharedMemory
+        };
+        return Task.CompletedTask;
     }
 
     public Task CommitTransactionAsync(
@@ -643,6 +684,8 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
 
     public bool ThrowOnLaunch { get; set; }
 
+    public Action? OnClose { get; set; }
+
     public List<string> Operations { get; } = [];
 
     public int CloseCallCount { get; private set; }
@@ -684,6 +727,7 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
         cancellationToken.ThrowIfCancellationRequested();
         CloseCallCount++;
         Operations.Add("close");
+        OnClose?.Invoke();
         bool closeResult = closeResultSequence.TryDequeue(out bool result) ? result : CloseResult;
         if (closeResult) {
             Status = IClaudeDesktopProcessController.ProcessStatus.NotRunning;
@@ -764,6 +808,9 @@ internal sealed class ClaudeTestHistoryStore : IClaudeSessionHistoryStore {
     public bool ThrowOnRestore { get; set; }
 
     public bool ThrowOnCommit { get; set; }
+
+    // 與實際 store 相同：交易證據（目錄）已被清理時，復原會因證據不存在而失敗。
+    public bool RequireRollbackEvidence { get; set; }
 
     public int CommitCallCount { get; private set; }
 
@@ -898,6 +945,10 @@ internal sealed class ClaudeTestHistoryStore : IClaudeSessionHistoryStore {
         Operations.Add("restore-history");
         if (ThrowOnRestore) {
             throw new IOException("Synthetic history restore failure.");
+        }
+
+        if (RequireRollbackEvidence && !backups.ContainsKey(transactionId)) {
+            throw new IOException("Claude history rollback evidence is missing.");
         }
 
         if (backups.TryGetValue(transactionId, out List<string>? targetBackup)) {

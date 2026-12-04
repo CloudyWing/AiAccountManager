@@ -793,7 +793,8 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             && IsUtc(transaction.StartedAtUtc)
             && IsUtc(transaction.UpdatedAtUtc)
             && transaction.UpdatedAtUtc >= transaction.StartedAtUtc
-            && (transaction.FailureCode is null || transaction.FailureCode.Length <= 120);
+            && (transaction.FailureCode is null || transaction.FailureCode.Length <= 120)
+            && (transaction.SwitchFailureCode is null || transaction.SwitchFailureCode.Length <= 120);
     }
 
     private static bool HasTrustedTransactionBinding(ClaudeSwitchTransaction transaction) {

@@ -505,7 +505,7 @@ public sealed class ClaudeDesktopSwitchService {
         return await RollBackAfterFailureAsync(
             transaction!,
             locateResult.Installation,
-            transaction!.FailureCode ?? "recovery_requested"
+            transaction!.SwitchFailureCode ?? transaction.FailureCode ?? "recovery_requested"
         ).ConfigureAwait(false);
     }
 
@@ -1079,6 +1079,8 @@ public sealed class ClaudeDesktopSwitchService {
             return new(SwitchOutcome.RecoveryRequired, transaction, "無法自動確認上次切換的狀態，資料已保留。");
         }
 
+        // 已保存的最新 journal；失敗時以它為基礎記錄，才不會丟掉已保存的 RestoreVerified。
+        ClaudeSwitchTransaction journal = transaction;
         try {
             IClaudeAccountRepository.Snapshot catalog = await accountRepository
                 .LoadProfilesAsync(CancellationToken.None)
@@ -1143,7 +1145,11 @@ public sealed class ClaudeDesktopSwitchService {
             }
 
             installation = rebound.Installation;
-            bool historyPreparationOnly = historyService is not null && IsHistoryPreparationOnlyStage(recoveryStage);
+            // 復原已驗證完成（RestoreVerified）時，history／auth 的還原步驟與證據可能已被清理，不再重做；
+            // 但重試前 Desktop 可能已被關閉或登入其他帳號，因此仍須重新啟動並驗證目前身分是來源帳號。
+            bool restoreVerified = transaction.RestoreVerified;
+            bool historyPreparationOnly = !restoreVerified && historyService is not null
+                && IsHistoryPreparationOnlyStage(recoveryStage);
             if (historyPreparationOnly) {
                 await historyService!.CommitAsync(
                     installation,
@@ -1151,7 +1157,7 @@ public sealed class ClaudeDesktopSwitchService {
                     ClaudeSessionHistoryCleanupIntent.Preparation,
                     CancellationToken.None
                 ).ConfigureAwait(false);
-            } else if (historyService is not null && HasHistoryApplyStarted(recoveryStage)) {
+            } else if (!restoreVerified && historyService is not null && HasHistoryApplyStarted(recoveryStage)) {
                 if (targetProfile is null) {
                     throw new SwitchOperationException("target_profile_missing");
                 }
@@ -1168,7 +1174,7 @@ public sealed class ClaudeDesktopSwitchService {
                 ).ConfigureAwait(false);
             }
 
-            if (HasAuthApplyStarted(recoveryStage)) {
+            if (!restoreVerified && HasAuthApplyStarted(recoveryStage)) {
                 ClaudeAccountProfile.DesktopSnapshot? sourceSnapshot = await accountRepository
                     .LoadDesktopSnapshotAsync(sourceProfile.ProfileId, CancellationToken.None)
                     .ConfigureAwait(false);
@@ -1182,8 +1188,42 @@ public sealed class ClaudeDesktopSwitchService {
                     throw new SwitchOperationException("rollback_process_not_stopped_before_auth_restore");
                 }
 
-                await profileStore.RestoreTransactionAsync(installation, transaction.TransactionId, CancellationToken.None)
-                    .ConfigureAwait(false);
+                // 失敗後使用者可能自行重開 Desktop 並登入回來源帳號；此時 live config 已是較新的來源 token，
+                // 以較舊的備份覆蓋會讓 refresh token 失效，因此身分已是來源時 config 保留不動。
+                // 身分只由 config 判定，Cookie 仍可能是目標帳號的內容，所以 Cookie 與 sidecar 一律還原為切換前的來源備份。
+                // 身分在 Desktop 確定停止後才讀取，寫入前不沿用先前的結果。
+                // TargetAuthApplyStarted 時套用可能只完成一半（config 與 Cookie 不一致），僅憑身分不能證明 live 狀態完整，仍走整批覆蓋路徑。
+                bool cookiesOnly = false;
+                if (recoveryStage >= ClaudeSwitchTransaction.Stage.TargetAuthApplied) {
+                    LiveIdentity liveIdentity = await ReadLiveIdentityAsync(installation, catalog.Profiles, sourceProfile)
+                        .ConfigureAwait(false);
+                    // 無法驗證身分時，已選定只還原 Cookie 的重試維持該範圍：config 先前已確認為來源帳號，不可當成外部改寫覆蓋；
+                    // 尚未選定時身分無法證明 live 狀態，沿用整批覆蓋。
+                    cookiesOnly = liveIdentity == LiveIdentity.Source
+                        || liveIdentity == LiveIdentity.Unverified && journal.AuthRestoreCookiesOnly;
+                }
+
+                if (cookiesOnly != journal.AuthRestoreCookiesOnly) {
+                    // 還原範圍先寫入 journal 再動手：中斷後重試才知道已選定只還原 Cookie，改為整批還原時同樣先清除。
+                    journal = journal with { AuthRestoreCookiesOnly = cookiesOnly, UpdatedAtUtc = clock.UtcNow };
+                    await accountRepository.SaveSwitchTransactionAsync(journal, CancellationToken.None).ConfigureAwait(false);
+                }
+
+                if (cookiesOnly) {
+                    await profileStore.RestoreTransactionCookiesAsync(
+                        installation,
+                        transaction.TransactionId,
+                        CancellationToken.None
+                    ).ConfigureAwait(false);
+                } else {
+                    // 目標 auth 已套用或可能已套用，Desktop 或使用者可能已改寫 live 檔，備份是切換開始時的來源 auth，直接覆蓋回去。
+                    await profileStore.RestoreTransactionAsync(
+                        installation,
+                        transaction.TransactionId,
+                        replaceExternalLiveChanges: true,
+                        CancellationToken.None
+                    ).ConfigureAwait(false);
+                }
             }
 
             await processController.LaunchAsync(installation, CancellationToken.None).ConfigureAwait(false);
@@ -1194,11 +1234,19 @@ public sealed class ClaudeDesktopSwitchService {
                 throw new SwitchOperationException("source_restore_unverified");
             }
 
+            if (!restoreVerified && HasHistoryApplyStarted(recoveryStage)) {
+                // 清理會刪除 history 與 auth 的交易目錄。先保存復原已驗證，清理後才中斷時，重試能憑此判定不必再還原，
+                // 而不是把「交易目錄不存在」當成成功。
+                ClaudeSwitchTransaction verified = journal with { RestoreVerified = true, UpdatedAtUtc = clock.UtcNow };
+                await accountRepository.SaveSwitchTransactionAsync(verified, CancellationToken.None).ConfigureAwait(false);
+                journal = verified;
+            }
+
             if (historyService is not null && HasHistoryApplyStarted(recoveryStage)) {
                 await historyService.CommitAsync(
                     installation,
                     transaction.TransactionId,
-                    ClaudeSessionHistoryCleanupIntent.Preparation,
+                    ClaudeSessionHistoryCleanupIntent.RestoreVerified,
                     CancellationToken.None
                 ).ConfigureAwait(false);
             }
@@ -1209,7 +1257,7 @@ public sealed class ClaudeDesktopSwitchService {
             }
 
             ClaudeSwitchTransaction rolledBack = await SaveStageAsync(
-                transaction,
+                journal with { RestoreVerified = false, AuthRestoreCookiesOnly = false },
                 ClaudeSwitchTransaction.Stage.RolledBack,
                 failureCode,
                 CancellationToken.None
@@ -1218,8 +1266,28 @@ public sealed class ClaudeDesktopSwitchService {
             return new(SwitchOutcome.FailedRolledBack, rolledBack,
                 "Claude 帳號切換失敗，原來源帳號已還原並重新驗證。");
         } catch (Exception exception) {
-            return await RecordRecoveryRequiredAsync(transaction, GetRollbackFailureCode(exception))
+            return await RecordRecoveryRequiredAsync(journal, GetRollbackFailureCode(exception), failureCode)
                 .ConfigureAwait(false);
+        }
+    }
+
+    private async Task<LiveIdentity> ReadLiveIdentityAsync(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        IReadOnlyList<ClaudeAccountProfile> profiles,
+        ClaudeAccountProfile sourceProfile
+    ) {
+        try {
+            ClaudeDesktopIdentityReader.Result identity = await identityReader
+                .ReadAsync(installation, profiles, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (identity.Status != ClaudeAccountService.IdentityStatus.Verified) {
+                return LiveIdentity.Unverified;
+            }
+
+            return MatchesProfile(identity, sourceProfile) ? LiveIdentity.Source : LiveIdentity.Other;
+        } catch (Exception) {
+            // 身分無法讀取時不能證明 live auth 屬於哪個帳號。
+            return LiveIdentity.Unverified;
         }
     }
 
@@ -1240,19 +1308,37 @@ public sealed class ClaudeDesktopSwitchService {
         return prefix + new string(safeCode);
     }
 
+    private static string? ResolveSwitchFailureCode(ClaudeSwitchTransaction transaction, string? forwardFailureCode) {
+        // 第一次記錄的正向失敗代碼不被後續重試覆蓋；復原步驟代碼（rollback: 開頭）不是正向失敗代碼。
+        if (transaction.SwitchFailureCode is not null) {
+            return transaction.SwitchFailureCode;
+        }
+
+        if (string.IsNullOrWhiteSpace(forwardFailureCode)
+            || forwardFailureCode.StartsWith("rollback:", StringComparison.Ordinal)
+            || forwardFailureCode == "recovery_requested") {
+            return null;
+        }
+
+        return forwardFailureCode.Length <= 96 ? forwardFailureCode : forwardFailureCode[..96];
+    }
+
     private async Task<SwitchResult> RecordRecoveryRequiredAsync(
         ClaudeSwitchTransaction transaction,
-        string failureCode
+        string failureCode,
+        string? forwardFailureCode = null
     ) {
         if (!HasTrustedProvenance(transaction)) {
             return new(SwitchOutcome.RecoveryRequired, transaction, "無法自動確認上次切換的狀態，資料已保留。");
         }
 
+        string? switchFailureCode = ResolveSwitchFailureCode(transaction, forwardFailureCode);
         ClaudeSwitchTransaction pending = transaction with {
             RecoveryFromStage = transaction.RecoveryFromStage ?? transaction.CurrentStage,
             CurrentStage = ClaudeSwitchTransaction.Stage.RecoveryRequired,
             UpdatedAtUtc = clock.UtcNow,
-            FailureCode = failureCode
+            FailureCode = failureCode,
+            SwitchFailureCode = switchFailureCode
         };
         try {
             await accountRepository.SaveSwitchTransactionAsync(pending, CancellationToken.None)
@@ -1261,7 +1347,8 @@ public sealed class ClaudeDesktopSwitchService {
             pending = transaction with {
                 CurrentStage = ClaudeSwitchTransaction.Stage.RecoveryRequired,
                 UpdatedAtUtc = clock.UtcNow,
-                FailureCode = "journal_save_failed"
+                FailureCode = "journal_save_failed",
+                SwitchFailureCode = switchFailureCode
             };
         }
 
@@ -1577,6 +1664,17 @@ public sealed class ClaudeDesktopSwitchService {
     );
 
     private sealed record SavedProfileVerification(bool Verified, bool ReauthenticationRequired, string Message);
+
+    private enum LiveIdentity {
+        /// <summary>身分已驗證且是來源帳號。</summary>
+        Source,
+
+        /// <summary>身分已驗證，但不是來源帳號。</summary>
+        Other,
+
+        /// <summary>身分無法驗證（查詢失敗、需重新登入或讀取例外）。</summary>
+        Unverified
+    }
 
     private sealed class SwitchOperationException : Exception {
         public SwitchOperationException(string failureCode) {

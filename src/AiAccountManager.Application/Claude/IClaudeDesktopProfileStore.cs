@@ -78,8 +78,31 @@ public interface IClaudeDesktopProfileStore {
     /// </summary>
     /// <param name="installation">包含重驗後來源綁定的 Desktop 安裝。</param>
     /// <param name="transactionId">應用程式 journal 的交易識別碼。</param>
+    /// <param name="replaceExternalLiveChanges">
+    /// 為 true 時，交易套用後被 Desktop 或使用者改寫的 live 檔不視為缺證，改以精確快照保存後覆蓋為交易前內容；
+    /// 為 false 時遇到這類 live 檔即停止並保留交易資料。
+    /// </param>
     /// <param name="cancellationToken">取消回復作業的權杖。</param>
     Task RestoreTransactionAsync(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        Guid transactionId,
+        bool replaceExternalLiveChanges,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// 只將 Cookie 資料庫與其 sidecar 還原為交易前內容，保留 live 的 config.json 不覆蓋。
+    /// 用於 Desktop 目前身分已是來源帳號、config.json 持有較新 token 的復原。
+    /// </summary>
+    /// <remarks>
+    /// 被 Desktop 或使用者改寫過的 live Cookie 檔，比照 <c>replaceExternalLiveChanges</c> 為 true 的做法，
+    /// 先保存為交易證據再覆蓋。交易資料中的 config.json 項目維持原狀，後續 <see cref="CommitTransactionAsync" /> 照常清理。
+    /// 中斷後可重複呼叫，不會改寫 config.json。
+    /// </remarks>
+    /// <param name="installation">包含重驗後來源綁定的 Desktop 安裝。</param>
+    /// <param name="transactionId">應用程式 journal 的交易識別碼。</param>
+    /// <param name="cancellationToken">取消回復作業的權杖。</param>
+    Task RestoreTransactionCookiesAsync(
         IClaudeDesktopInstallationLocator.Installation installation,
         Guid transactionId,
         CancellationToken cancellationToken

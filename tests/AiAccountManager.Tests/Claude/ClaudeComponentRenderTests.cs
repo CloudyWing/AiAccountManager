@@ -1170,6 +1170,17 @@ public sealed class ClaudeComponentRenderTests {
         public Task RestoreTransactionAsync(
             IClaudeDesktopInstallationLocator.Installation installation,
             Guid transactionId,
+            bool replaceExternalLiveChanges,
+            CancellationToken cancellationToken
+        ) {
+            cancellationToken.ThrowIfCancellationRequested();
+            _ = prepared[transactionId];
+            return Task.CompletedTask;
+        }
+
+        public Task RestoreTransactionCookiesAsync(
+            IClaudeDesktopInstallationLocator.Installation installation,
+            Guid transactionId,
             CancellationToken cancellationToken
         ) {
             cancellationToken.ThrowIfCancellationRequested();

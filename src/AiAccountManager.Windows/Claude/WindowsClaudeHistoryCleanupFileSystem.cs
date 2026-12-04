@@ -35,6 +35,7 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
 
     internal sealed class DurableFileTransaction {
         private const string ManifestName = "file-transaction.json";
+        private const int IntentBatchSize = 64;
         private readonly string root;
         private readonly string directory;
         private readonly Guid transactionId;
@@ -42,6 +43,8 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
         private readonly Action<string, string>? observer;
         private readonly Func<CancellationToken, Task> guard;
         private readonly Action? cleanupLiveStateGuard;
+        private Dictionary<string, int> liveIndex = [];
+        private string? ownershipTag;
 
         internal DurableFileTransaction(
             string root,
@@ -164,55 +167,135 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
             TransactionManifest manifest = Load();
             ValidateFiles(manifest, requirePrepared: true);
             manifest = await EnsureParentsAsync(manifest, cancellationToken).ConfigureAwait(false);
-            for (int index = 0; index < manifest.Entries.Count; index++) {
-                Entry entry = manifest.Entries[index];
+            liveIndex = BuildLiveIndex(manifest);
+            for (int start = 0; start < manifest.Entries.Count; start += IntentBatchSize) {
+                manifest = await ApplyBatchAsync(manifest, start, Math.Min(start + IntentBatchSize, manifest.Entries.Count),
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        // 每批 entry 的 intent 與完成狀態各寫入一次 manifest，而不是每個 entry 寫三次，使 manifest 寫入成本隨批數而非 entry 數成長。
+        // 任一批中斷時，批內尚未搬移的 entry 仍符合交易前狀態，已搬移的 entry 由檔案內容與快照比對判定，重跑即可續行。
+        private async Task<TransactionManifest> ApplyBatchAsync(
+            TransactionManifest manifest, int start, int end, CancellationToken cancellationToken
+        ) {
+            bool[] displace = new bool[end - start];
+            bool[] publish = new bool[end - start];
+            Entry[] entries = manifest.Entries.ToArray();
+            bool changed = false;
+            for (int index = start; index < end; index++) {
+                Entry entry = entries[index];
                 if (entry.Intent is RenameIntent.RestoreDisplace or RenameIntent.RestorePublish or RenameIntent.Restored) {
                     throw new IOException("A Claude file transaction has already entered rollback.");
                 }
 
-                if (entry.Before is FileSnapshot before && Matches(Live(entry), before)) {
-                    manifest = Update(manifest, index, entry with { Intent = RenameIntent.ApplyDisplace });
-                    entry = manifest.Entries[index];
-                    await RenameAsync(manifest, Live(entry), Payload(entry, "displaced"), before, "apply-displace", cancellationToken)
-                        .ConfigureAwait(false);
+                displace[index - start] = entry.Before is FileSnapshot before && Matches(Live(entry), before);
+                publish[index - start] = entry.Apply is FileSnapshot after
+                    && (displace[index - start] || !Matches(Live(entry), after));
+                if (publish[index - start] && !displace[index - start] && Exists(Live(entry))) {
+                    throw new IOException("A Claude transaction live file was externally replaced.");
                 }
 
-                if (entry.Apply is FileSnapshot after && !Matches(Live(entry), after)) {
-                    if (Exists(Live(entry))) {
-                        throw new IOException("A Claude transaction live file was externally replaced.");
-                    }
-
-                    manifest = Update(manifest, index, entry with { Intent = RenameIntent.ApplyPublish });
-                    entry = manifest.Entries[index];
-                    await RenameAsync(manifest, Payload(entry, "apply"), Live(entry), after, "apply-publish", cancellationToken)
-                        .ConfigureAwait(false);
+                RenameIntent intent = displace[index - start] ? RenameIntent.ApplyDisplace
+                    : publish[index - start] ? RenameIntent.ApplyPublish : entry.Intent;
+                if (intent != entry.Intent) {
+                    entries[index] = entry with { Intent = intent };
+                    changed = true;
                 }
-
-                manifest = Update(manifest, index, entry with { Intent = RenameIntent.Applied });
             }
+
+            if (changed) {
+                manifest = SaveEntries(manifest, entries);
+            }
+
+            for (int index = start; index < end; index++) {
+                Entry entry = manifest.Entries[index];
+                if (displace[index - start]) {
+                    await RenameAsync(manifest, Live(entry), Payload(entry, "displaced"), entry.Before!.Value, "apply-displace",
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                if (publish[index - start]) {
+                    await RenameAsync(manifest, Payload(entry, "apply"), Live(entry), entry.Apply!.Value, "apply-publish",
+                        cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            return MarkBatch(manifest, start, end, RenameIntent.Applied);
         }
 
-        internal async Task RestoreAsync(CancellationToken cancellationToken) {
+        /// <summary>
+        /// 依交易證據還原 live 檔案至交易前狀態。
+        /// </summary>
+        /// <param name="cancellationToken">取消還原的權杖。</param>
+        /// <param name="replaceExternalLiveChanges">
+        /// 為 true 時，既不等於交易前、也不等於套用後內容的 live 檔視為交易外的改動：先以精確快照移到
+        /// <c>rollback-external</c> 證據檔，再發布交易前內容。同一檔案先前已有證據檔時，先確認證據檔仍與 manifest 記錄一致，
+        /// 再以新的 live 內容取代；manifest 只保留最新一份。為 false 時遇到這類 live 檔即停止並保留證據。
+        /// </param>
+        /// <param name="preservedLivePaths">
+        /// 不還原的 live 檔路徑。這些項目維持目前內容，manifest 中的記錄也不變動，後續清理仍依原記錄進行；
+        /// 為 <see langword="null" /> 時還原全部項目。
+        /// </param>
+        internal async Task RestoreAsync(
+            CancellationToken cancellationToken,
+            bool replaceExternalLiveChanges = false,
+            IReadOnlyCollection<string>? preservedLivePaths = null
+        ) {
             if (!Directory.Exists(directory)) {
                 throw new IOException("Claude rollback evidence is missing.");
             }
 
+            HashSet<string> preserved = new(
+                (preservedLivePaths ?? []).Select(NormalizePath),
+                StringComparer.OrdinalIgnoreCase
+            );
             TransactionManifest manifest = Load();
-            ValidateFiles(manifest, requirePrepared: true);
-            for (int index = manifest.Entries.Count - 1; index >= 0; index--) {
-                Entry entry = manifest.Entries[index];
-                if (IsBefore(entry)) {
-                    manifest = Update(manifest, index, entry with { Intent = RenameIntent.Restored });
+            ValidateFiles(manifest, requirePrepared: true, allowExternalLive: replaceExternalLiveChanges, preserved: preserved);
+            liveIndex = BuildLiveIndex(manifest);
+            for (int end = manifest.Entries.Count; end > 0; end -= IntentBatchSize) {
+                manifest = await RestoreBatchAsync(manifest, Math.Max(0, end - IntentBatchSize), end, replaceExternalLiveChanges,
+                    preserved, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        private async Task<TransactionManifest> RestoreBatchAsync(
+            TransactionManifest manifest,
+            int start,
+            int end,
+            bool replaceExternalLiveChanges,
+            HashSet<string> preserved,
+            CancellationToken cancellationToken
+        ) {
+            Entry[] entries = manifest.Entries.ToArray();
+            bool[] pending = new bool[end - start];
+            bool[] external = new bool[end - start];
+            bool[] applied = new bool[end - start];
+            string?[] restoreSources = new string?[end - start];
+            bool changed = false;
+            for (int index = end - 1; index >= start; index--) {
+                Entry entry = entries[index];
+                if (preserved.Contains(Live(entry)) || IsBefore(entry)) {
                     continue;
                 }
 
-                if (entry.Before is FileSnapshot original && entry.Restore is null) {
+                string restorePath = RestoreStagingPath(entry);
+                observer?.Invoke("restore-staging-selected", restorePath);
+                // staging 尚未記錄，或與已記錄的快照不符（已被發布成 live 檔而消失、或重建時中斷留下新檔）時，重新確認並建立 staging。
+                // 舊式路徑沒有所有權依據，選定後可能被換成無法讀取的檔案，比對改走會吸收讀取例外的版本。
+                bool stagingMatches = entry.Restore is FileSnapshot recordedRestore
+                    && (string.Equals(restorePath, OwnedRestoreStagingPath(entry), StringComparison.OrdinalIgnoreCase)
+                        ? Matches(restorePath, recordedRestore)
+                        : MatchesRecordedLegacyStaging(restorePath, recordedRestore));
+                if (entry.Before is FileSnapshot original && !stagingMatches) {
+                    // 重建只在帶所有權標記的路徑進行；沿用判定後失去相符的舊式檔案沒有所有權依據，保留不動，留待清理時以未知項目處理。
+                    restorePath = OwnedRestoreStagingPath(entry);
                     using FileContentsSnapshot backup = ReadFileContentsSnapshot(root, Payload(entry, "backup"), 128 * 1024 * 1024);
                     if (backup.Snapshot != entry.Backup || !SameContent(backup.Snapshot, original)) {
                         throw new IOException("Claude rollback backup changed.");
                     }
 
-                    string restorePath = Payload(entry, "restore");
+                    DiscardIncompleteRestoreStaging(restorePath, original);
                     if (!Exists(restorePath)) {
                         WritePayload(restorePath, backup.Content);
                     }
@@ -223,13 +306,43 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
                     }
 
                     entry = entry with { Restore = restored };
-                    manifest = Update(manifest, index, entry);
                 }
 
-                if (entry.Apply is FileSnapshot after && Matches(Live(entry), after)) {
-                    manifest = Update(manifest, index, entry with { Intent = RenameIntent.RestoreDisplace });
-                    entry = manifest.Entries[index];
-                    await RenameAsync(manifest, Live(entry), Payload(entry, "rollback-displaced"), after, "restore-displace", cancellationToken)
+                restoreSources[index - start] = restorePath;
+
+                applied[index - start] = entry.Apply is FileSnapshot after && Matches(Live(entry), after);
+                external[index - start] = replaceExternalLiveChanges && File.Exists(Live(entry)) && !IsBefore(entry)
+                    && !applied[index - start];
+                if (external[index - start]) {
+                    entry = PrepareExternalEvidence(entry);
+                }
+
+                // 只要這個 entry 需要搬移，就先在 manifest 記錄 intent、staging 與 external 快照，再開始搬移；
+                // 中斷後重跑時由這些記錄判定檔案位置。
+                RenameIntent intent = external[index - start] || applied[index - start]
+                    ? RenameIntent.RestoreDisplace : RenameIntent.RestorePublish;
+                entries[index] = entry with { Intent = intent };
+                pending[index - start] = true;
+                changed = true;
+            }
+
+            if (changed) {
+                manifest = SaveEntries(manifest, entries);
+            }
+
+            for (int index = end - 1; index >= start; index--) {
+                Entry entry = manifest.Entries[index];
+                if (!pending[index - start]) {
+                    continue;
+                }
+
+                if (external[index - start]) {
+                    await RenameAsync(manifest, Live(entry), Payload(entry, "rollback-external"), entry.External!.Value,
+                        "restore-external", cancellationToken).ConfigureAwait(false);
+                }
+
+                if (applied[index - start]) {
+                    await RenameAsync(manifest, Live(entry), Payload(entry, "rollback-displaced"), entry.Apply!.Value, "restore-displace", cancellationToken)
                         .ConfigureAwait(false);
                 }
 
@@ -238,18 +351,86 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
                         throw new IOException("A Claude rollback live file was externally created.");
                     }
 
-                    manifest = Update(manifest, index, entry with { Intent = RenameIntent.RestorePublish });
-                    entry = manifest.Entries[index];
-                    await RenameAsync(manifest, Payload(entry, "restore"), Live(entry), staged, "restore-publish", cancellationToken)
+                    await RenameAsync(manifest, restoreSources[index - start]!, Live(entry), staged, "restore-publish", cancellationToken)
                         .ConfigureAwait(false);
                 }
 
                 if (!IsBefore(entry)) {
                     throw new IOException("Claude rollback could not establish the original state.");
                 }
-
-                manifest = Update(manifest, index, entry with { Intent = RenameIntent.Restored });
             }
+
+            return MarkBatch(manifest, start, end, RenameIntent.Restored, preserved);
+        }
+
+        // staging 的檔名帶有交易專屬的所有權標記（見 OwnershipTag），只有本交易會建立這個路徑，因此路徑上的檔案屬於交易，
+        // 不依內容形狀判定。內容已等於交易前快照時直接沿用；其餘（寫到一半中斷的殘留）刪除後重寫。
+        // 路徑上若是目錄或其他無法以檔案處理的項目，則維持失敗並保留。
+        private void DiscardIncompleteRestoreStaging(string restorePath, FileSnapshot original) {
+            if (!Exists(restorePath)) {
+                return;
+            }
+
+            using FileContentsSnapshot staged = ReadFileContentsSnapshot(root, restorePath, 128 * 1024 * 1024);
+            if (SameContent(staged.Snapshot, original)) {
+                return;
+            }
+
+            DeleteFileIfUnchanged(root, restorePath, staged.Snapshot, 128 * 1024 * 1024);
+            observer?.Invoke("discard-incomplete-restore", restorePath);
+        }
+
+        /// <summary>
+        /// 擷取交易外改動的 live 檔快照，供搬移到 <c>rollback-external</c> 證據檔。
+        /// </summary>
+        private Entry PrepareExternalEvidence(Entry entry) {
+            string evidence = Payload(entry, "rollback-external");
+            if (entry.External is FileSnapshot recorded) {
+                if (Exists(evidence)) {
+                    // 還原完成後同一檔案又被改寫：舊證據確認仍與 manifest 記錄一致後才取代，manifest 只保留最新一份。
+                    // 刪除與快照比對在同一個 handle 完成；刪除後中斷時，重跑會因證據檔不存在且 live 內容已變而重新擷取。
+                    DeleteFileIfUnchanged(root, evidence, recorded, 128 * 1024 * 1024);
+                } else if (Matches(Live(entry), recorded)) {
+                    // 已記錄快照但尚未搬移，live 檔仍是同一份內容。
+                    return entry;
+                }
+            }
+
+            return entry with { External = CaptureFileSnapshot(root, Live(entry), 128 * 1024 * 1024) };
+        }
+
+        private TransactionManifest SaveEntries(TransactionManifest manifest, Entry[] entries) {
+            TransactionManifest updated = manifest with { Entries = entries };
+            Save(updated);
+            return updated;
+        }
+
+        private TransactionManifest MarkBatch(
+            TransactionManifest manifest, int start, int end, RenameIntent intent, HashSet<string>? preserved = null
+        ) {
+            Entry[] entries = manifest.Entries.ToArray();
+            bool changed = false;
+            for (int index = start; index < end; index++) {
+                if (preserved?.Contains(Live(entries[index])) == true) {
+                    continue;
+                }
+
+                if (entries[index].Intent != intent) {
+                    entries[index] = entries[index] with { Intent = intent };
+                    changed = true;
+                }
+            }
+
+            return changed ? SaveEntries(manifest, entries) : manifest;
+        }
+
+        private Dictionary<string, int> BuildLiveIndex(TransactionManifest manifest) {
+            Dictionary<string, int> index = new(StringComparer.OrdinalIgnoreCase);
+            for (int position = 0; position < manifest.Entries.Count; position++) {
+                index[Live(manifest.Entries[position])] = position;
+            }
+
+            return index;
         }
 
         internal FileIdentity? GetParentIdentity(string liveDirectoryPath) {
@@ -286,6 +467,8 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
             }
 
             TransactionManifest manifest = Load();
+            // 發布 manifest 前中斷留下的 pending 不屬於 inventory；確認屬於本交易後先捨棄，避免被當成未知項目。
+            DiscardPendingManifests();
             EnsureCleanupLiveState(manifest, verifyLiveState);
             Dictionary<string, FileSnapshot> inventory = new(StringComparer.OrdinalIgnoreCase);
             foreach (Entry entry in manifest.Entries) {
@@ -293,23 +476,29 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
                 AddPayload(inventory, entry, "apply", entry.Apply, entry.Apply);
                 AddPayload(inventory, entry, "displaced", entry.Before, entry.Before);
                 AddPayload(inventory, entry, "restore", entry.Restore, entry.Before);
+                AddLegacyRestoreStaging(inventory, entry);
                 AddPayload(inventory, entry, "rollback-displaced", entry.Apply, entry.Apply);
+                AddPayload(inventory, entry, "rollback-external", entry.External, entry.External);
             }
 
             FileSnapshot manifestSnapshot = CaptureFileSnapshot(root, manifestPath, 16 * 1024 * 1024);
             EnsureOwned(inventory.Keys.Append(manifestPath));
+            // 逐檔只確認交易目錄身分未變；目錄內容與 live 狀態的完整檢查固定在開始與刪除 manifest 之前各一次，
+            // 使成本與檔案數成正比。外來項目在 manifest 刪除前被發現，證據留待重試。
             foreach (KeyValuePair<string, FileSnapshot> item in inventory) {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (File.Exists(item.Key)) {
-                    EnsureCleanupLiveState(manifest, verifyLiveState);
+                    if (CaptureEntryIdentity(root, directory, true) != manifest.DirectoryIdentity) {
+                        throw new IOException("Claude file transaction directory identity changed during cleanup.");
+                    }
+
                     DeleteFileIfUnchanged(root, item.Key, item.Value, 128 * 1024 * 1024);
                     observer?.Invoke("cleanup-file", item.Key);
-                    EnsureOwned(inventory.Keys.Append(manifestPath));
-                    EnsureCleanupLiveState(manifest, verifyLiveState);
                 }
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            EnsureOwned([manifestPath]);
             EnsureCleanupLiveState(manifest, verifyLiveState);
             DeleteFileIfUnchanged(root, manifestPath, manifestSnapshot, 16 * 1024 * 1024);
             observer?.Invoke("cleanup-manifest", manifestPath);
@@ -329,7 +518,14 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
                 return;
             }
 
+            observer?.Invoke("cleanup-capture", path);
             FileSnapshot actual = CaptureFileSnapshot(root, path, 128 * 1024 * 1024);
+            if (role == "restore" && entry.Before is not null) {
+                // staging 路徑帶有交易專屬的所有權標記；重建中斷可能留下與快照不符或寫到一半的檔案，一併清理。
+                inventory.Add(path, actual);
+                return;
+            }
+
             if (expected is FileSnapshot known) {
                 if (actual != known) {
                     throw new IOException("Claude transaction cleanup found replaced evidence.");
@@ -347,18 +543,36 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
             inventory.Add(path, actual);
         }
 
-        private void ValidateFiles(TransactionManifest manifest, bool requirePrepared) {
+        // preserved 內的項目不會被還原搬移，live 檔可能正被其他程序以寫入控制代碼開啟，開啟會失敗，因此不開啟也不取快照。
+        private void ValidateFiles(
+            TransactionManifest manifest, bool requirePrepared, bool allowExternalLive = false, HashSet<string>? preserved = null
+        ) {
             if (requirePrepared && !manifest.Prepared) {
                 throw new IOException("Claude file transaction preparation did not complete.");
+            }
+
+            // 多個 entry 共用同一個 anchor 與 parent 目錄，同一次驗證中每個目錄只擷取一次身分。
+            Dictionary<string, FileIdentity> directoryIdentities = new(StringComparer.OrdinalIgnoreCase);
+            FileIdentity DirectoryIdentityOf(string path) {
+                if (!directoryIdentities.TryGetValue(path, out FileIdentity identity)) {
+                    identity = CaptureEntryIdentity(root, path, true);
+                    directoryIdentities[path] = identity;
+                }
+
+                return identity;
             }
 
             foreach (Entry entry in manifest.Entries) {
                 string live = Live(entry);
                 string anchor = entry.AnchorPath == "." ? root : ClaudeWindowsPathSafety.ResolveContainedPath(root, entry.AnchorPath);
-                if (CaptureEntryIdentity(root, anchor, true) != entry.AnchorIdentity
-                    || entry.ParentIdentity is FileIdentity parentIdentity
-                        && CaptureEntryIdentity(root, Path.GetDirectoryName(live)!, true) != parentIdentity
-                    || entry.ParentIdentity is null && Directory.Exists(Path.GetDirectoryName(live)!)) {
+                string parent = Path.GetDirectoryName(live)!;
+                // 交易新建的 parent 目錄在復原完成後會被移除；復原已記錄完成而重試時，目錄不存在是預期狀態。
+                bool createdParentRemoved = entry.ParentIdentity is not null && entry.Before is null
+                    && entry.Intent == RenameIntent.Restored && !Exists(parent);
+                if (DirectoryIdentityOf(anchor) != entry.AnchorIdentity
+                    || !createdParentRemoved && entry.ParentIdentity is FileIdentity parentIdentity
+                        && DirectoryIdentityOf(parent) != parentIdentity
+                    || entry.ParentIdentity is null && Directory.Exists(parent)) {
                     throw new IOException("A Claude live parent directory was replaced.");
                 }
 
@@ -367,29 +581,74 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
                     throw new IOException("Claude file transaction backup is missing or changed.");
                 }
 
+                if (preserved?.Contains(live) == true) {
+                    ValidateRenameEvidence(entry);
+                    continue;
+                }
+
+                // 套用後的內容被交易外的改動覆蓋時，原套用內容不再有證據可查；已記錄 External 或允許外部改動時略過。
+                bool externalLive = allowExternalLive && !Directory.Exists(live);
                 if (entry.Apply is FileSnapshot apply && !Matches(Payload(entry, "apply"), apply)
-                    && !Matches(live, apply) && !Matches(Payload(entry, "rollback-displaced"), apply)) {
+                    && !Matches(live, apply) && !Matches(Payload(entry, "rollback-displaced"), apply)
+                    && entry.External is null && !externalLive) {
                     throw new IOException("Claude file transaction after evidence is missing or changed.");
                 }
 
                 bool hasBefore = IsBefore(entry);
                 bool hasAfter = entry.Apply is FileSnapshot after && Matches(live, after);
+                bool hasRecordedExternal = entry.External is FileSnapshot external && Matches(live, external);
                 bool absent = !Exists(live) && (entry.Before is null
-                    || entry.Intent != RenameIntent.None && Matches(Payload(entry, "displaced"), entry.Before));
-                if (!hasBefore && !hasAfter && !absent) {
+                    || entry.Intent != RenameIntent.None && Matches(Payload(entry, "displaced"), entry.Before)
+                    || entry.External is FileSnapshot moved && Matches(Payload(entry, "rollback-external"), moved));
+                if (!hasBefore && !hasAfter && !absent && !hasRecordedExternal && !externalLive) {
                     throw new IOException("A Claude live file has an external or unproven state.");
                 }
 
-                foreach ((string role, FileSnapshot? expected) in new[] {
-                    ("displaced", entry.Before), ("restore", entry.Restore), ("rollback-displaced", entry.Apply)
-                }) {
-                    string path = Payload(entry, role);
-                    if (Exists(path) && (expected is null || !Matches(path, expected))) {
-                        throw new IOException("Claude transaction rename evidence changed.");
-                    }
+                ValidateRenameEvidence(entry);
+            }
+        }
+
+        private void ValidateRenameEvidence(Entry entry) {
+            foreach ((string role, FileSnapshot? expected) in new[] {
+                ("displaced", entry.Before), ("restore", entry.Restore), ("rollback-displaced", entry.Apply),
+                ("rollback-external", entry.External)
+            }) {
+                string path = Payload(entry, role);
+                if (Exists(path) && (expected is null || !Matches(path, expected))
+                    && !IsUnrecordedRestoreStaging(entry, role, path)) {
+                    throw new IOException("Claude transaction rename evidence changed.");
                 }
             }
         }
+
+        // 還原的 staging 檔快照在整批寫完後才記錄，且重建時可能留下與舊快照不符的新檔。路徑帶有本交易專屬的所有權標記，
+        // 該路徑上的一般檔案屬於交易；實際內容在還原時重新確認（符合交易前快照才沿用，否則刪除重寫）。
+        private bool IsUnrecordedRestoreStaging(Entry entry, string role, string path) {
+            return role == "restore" && entry.Before is not null && File.Exists(path);
+        }
+
+        /// <summary>
+        /// 交易專屬的所有權標記，由交易 ID 與交易目錄的檔案身分雜湊而成。只有本交易會建立檔名帶有此標記的檔案
+        /// （restore staging 與未發布的 manifest），因此外來程序依檔名巧合或內容形狀建立的檔案不會被誤認為交易殘留。
+        /// </summary>
+        private string OwnershipTag {
+            get {
+                if (ownershipTag is null) {
+                    FileIdentity identity = CaptureEntryIdentity(root, directory, true);
+                    byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(
+                        $"claude-file-transaction|{transactionId:N}|{identity.VolumeSerialNumber:x16}"
+                        + $"{identity.FileIdHigh:x16}{identity.FileIdLow:x16}"
+                    ));
+                    ownershipTag = Convert.ToHexString(digest, 0, 8).ToLowerInvariant();
+                }
+
+                return ownershipTag;
+            }
+        }
+
+        private string PendingManifestPath => Path.Combine(directory, ManifestName + "." + OwnershipTag + ".pending");
+
+        private string LegacyPendingManifestPath => Path.Combine(directory, ManifestName + ".pending");
 
         private bool IsBefore(Entry entry) {
             return entry.Before is null ? !Exists(Live(entry))
@@ -441,10 +700,10 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
                     throw new IOException("Claude transaction directories changed before rename.");
                 }
 
-                foreach (Entry entry in manifest.Entries) {
-                    if ((string.Equals(Live(entry), source, StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(Live(entry), destination, StringComparison.OrdinalIgnoreCase))
-                        && CaptureEntryIdentity(root, Path.GetDirectoryName(Live(entry))!, true) != entry.ParentIdentity) {
+                foreach (string livePath in new[] { source, destination }.Distinct(StringComparer.OrdinalIgnoreCase)) {
+                    if (liveIndex.TryGetValue(livePath, out int entryIndex)
+                        && CaptureEntryIdentity(root, Path.GetDirectoryName(livePath)!, true)
+                            != manifest.Entries[entryIndex].ParentIdentity) {
                         throw new IOException("Claude live parent changed before rename.");
                     }
                 }
@@ -455,6 +714,7 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
                     throw new IOException("Claude transaction rename source or destination changed.");
                 }
 
+                // Desktop 隨時可能啟動並讀寫 history，每次搬移前都重新確認它未執行。
                 await guard(cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 string observedPath = source.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
@@ -480,14 +740,6 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
 
                 parent = Path.GetDirectoryName(parent);
             }
-        }
-
-        private TransactionManifest Update(TransactionManifest manifest, int index, Entry entry) {
-            Entry[] entries = manifest.Entries.ToArray();
-            entries[index] = entry;
-            TransactionManifest updated = manifest with { Entries = entries };
-            Save(updated);
-            return updated;
         }
 
         private TransactionManifest Load() {
@@ -519,31 +771,41 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
         }
 
         private void CleanupUnpublishedManifest(CancellationToken cancellationToken) {
-            string pendingPath = Path.Combine(directory, ManifestName + ".pending");
             string[] entries = Directory.EnumerateFileSystemEntries(directory).ToArray();
-            if (entries.Length != 1
-                || !string.Equals(entries[0], pendingPath, StringComparison.OrdinalIgnoreCase)
-                || !File.Exists(pendingPath)
-                || Directory.Exists(pendingPath)) {
+            bool owned = entries.Length == 1
+                && string.Equals(entries[0], PendingManifestPath, StringComparison.OrdinalIgnoreCase);
+            bool legacy = entries.Length == 1
+                && string.Equals(entries[0], LegacyPendingManifestPath, StringComparison.OrdinalIgnoreCase);
+            if (!owned && !legacy || !File.Exists(entries[0])) {
                 throw new IOException("Claude file transaction has an unpublished manifest and unknown contents.");
             }
 
+            string pendingPath = entries[0];
             cancellationToken.ThrowIfCancellationRequested();
             using FileContentsSnapshot pending = ReadFileContentsSnapshot(root, pendingPath, 16 * 1024 * 1024);
-            TransactionManifest manifest = JsonSerializer.Deserialize<TransactionManifest>(pending.Content)
-                ?? throw new InvalidDataException("Claude pending file transaction manifest is invalid.");
-            _ = ValidateManifest(manifest);
-            if (manifest.Prepared
-                || manifest.Entries.Any(entry => entry.Intent != RenameIntent.None
-                    || entry.Backup is not null
-                    || entry.Apply is not null
-                    || entry.Restore is not null)) {
-                throw new InvalidDataException("Claude pending file transaction manifest is not an initial preparation snapshot.");
+            TransactionManifest? manifest = null;
+            try {
+                manifest = JsonSerializer.Deserialize<TransactionManifest>(pending.Content)
+                    ?? throw new InvalidDataException("Claude pending file transaction manifest is invalid.");
+            } catch (JsonException) when (owned) {
+                // 檔名帶有本交易專屬的所有權標記，第一份 manifest 寫到一半中斷時沒有任何 payload 或 live 變動，可直接捨棄。
+            }
+
+            FileIdentity directoryIdentity = CaptureEntryIdentity(root, directory, true);
+            if (manifest is not null) {
+                _ = ValidateManifest(manifest);
+                if (manifest.Prepared
+                    || manifest.Entries.Any(entry => entry.Intent != RenameIntent.None
+                        || entry.Backup is not null
+                        || entry.Apply is not null
+                        || entry.Restore is not null)) {
+                    throw new InvalidDataException("Claude pending file transaction manifest is not an initial preparation snapshot.");
+                }
             }
 
             DeleteFileIfUnchanged(root, pendingPath, pending.Snapshot, 16 * 1024 * 1024);
             observer?.Invoke("cleanup-pending-manifest", pendingPath);
-            DeleteDirectoryIfEmpty(root, directory, manifest.DirectoryIdentity);
+            DeleteDirectoryIfEmpty(root, directory, directoryIdentity);
         }
 
         private TransactionManifest ValidateManifest(TransactionManifest manifest) {
@@ -601,14 +863,11 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
 
         private void Save(TransactionManifest manifest) {
             string path = Path.Combine(directory, ManifestName);
-            string pending = path + ".pending";
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
             try {
                 // 發布前中斷會留下未發布的 pending；已發布的 manifest 才是交易狀態，確認殘留檔屬於本交易後才捨棄重寫。
-                if (File.Exists(path) && File.Exists(pending)) {
-                    DeleteStalePendingManifest(pending);
-                }
-
+                DiscardPendingManifests();
+                string pending = PendingManifestPath;
                 WritePayload(pending, bytes);
                 observer?.Invoke("before-manifest-publish", pending);
                 File.Move(pending, path, overwrite: true);
@@ -618,23 +877,39 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
             }
         }
 
-        private void DeleteStalePendingManifest(string pendingPath) {
-            if (Directory.Exists(pendingPath)) {
+        // 捨棄交易未發布的 pending manifest。
+        // 帶有所有權標記的路徑只有本交易會建立，任何內容（含寫到一半的內容）都可捨棄。
+        // 固定名稱的舊式 pending 沒有所有權標記，只有完整解析並通過本交易的來源與身分驗證時才捨棄，否則保留並失敗。
+        private void DiscardPendingManifests() {
+            string owned = PendingManifestPath;
+            if (Exists(owned)) {
+                if (Directory.Exists(owned)) {
+                    throw new IOException("Claude file transaction pending manifest has unknown contents.");
+                }
+
+                using FileContentsSnapshot pending = ReadFileContentsSnapshot(root, owned, 16 * 1024 * 1024);
+                DeleteFileIfUnchanged(root, owned, pending.Snapshot, 16 * 1024 * 1024);
+            }
+
+            string legacy = LegacyPendingManifestPath;
+            if (!Exists(legacy)) {
+                return;
+            }
+
+            if (Directory.Exists(legacy)) {
                 throw new IOException("Claude file transaction pending manifest has unknown contents.");
             }
 
-            using FileContentsSnapshot pending = ReadFileContentsSnapshot(root, pendingPath, 16 * 1024 * 1024);
-            TransactionManifest manifest;
+            using FileContentsSnapshot legacyPending = ReadFileContentsSnapshot(root, legacy, 16 * 1024 * 1024);
             try {
-                manifest = JsonSerializer.Deserialize<TransactionManifest>(pending.Content)
+                TransactionManifest manifest = JsonSerializer.Deserialize<TransactionManifest>(legacyPending.Content)
                     ?? throw new InvalidDataException("Claude pending file transaction manifest is invalid.");
+                _ = ValidateManifest(manifest);
             } catch (JsonException failure) {
                 throw new IOException("Claude file transaction pending manifest has unknown contents.", failure);
             }
 
-            // 只刪除屬於同一交易、且讀取後未被改動的 pending；其他內容保留供人工處置。
-            _ = ValidateManifest(manifest);
-            DeleteFileIfUnchanged(root, pendingPath, pending.Snapshot, 16 * 1024 * 1024);
+            DeleteFileIfUnchanged(root, legacy, legacyPending.Snapshot, 16 * 1024 * 1024);
         }
 
         private void EnsureOwned(IEnumerable<string> paths) {
@@ -651,7 +926,58 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
 
         private string Live(Entry entry) => ClaudeWindowsPathSafety.ResolveContainedPath(root, entry.RelativePath);
 
-        private string Payload(Entry entry, string role) => Path.Combine(directory, entry.Name + "." + role);
+        private string Payload(Entry entry, string role)
+            => role == "restore" ? OwnedRestoreStagingPath(entry)
+                : Path.Combine(directory, entry.Name + "." + role);
+
+        private string OwnedRestoreStagingPath(Entry entry) => Path.Combine(directory, entry.Name + ".restore-" + OwnershipTag);
+
+        private string LegacyRestoreStagingPath(Entry entry) => Path.Combine(directory, entry.Name + ".restore");
+
+        private string RestoreStagingPath(Entry entry) {
+            string legacy = LegacyRestoreStagingPath(entry);
+            // 舊式 staging 沒有所有權標記：舊版已完整寫出並由 manifest 記錄 Restore 快照，且檔案與快照完全相符時才沿用，
+            // 使升級前中斷的交易能像舊版一樣續行；其餘舊式檔案不屬於交易，不沿用也不刪除，清理時以未知項目保留。
+            if (entry.Restore is FileSnapshot recorded && MatchesRecordedLegacyStaging(legacy, recorded)) {
+                return legacy;
+            }
+
+            return OwnedRestoreStagingPath(entry);
+        }
+
+        private void AddLegacyRestoreStaging(Dictionary<string, FileSnapshot> inventory, Entry entry) {
+            string legacy = LegacyRestoreStagingPath(entry);
+            if (!Exists(legacy)) {
+                return;
+            }
+
+            observer?.Invoke("cleanup-capture", legacy);
+            // inventory 記錄 manifest 的快照而非當下擷取的快照，刪除時在同一個 handle 比對檔案身分與內容；
+            // 判定後被換掉的檔案身分不同，不會被刪除。不符的舊式檔案不列入 inventory，清理因未知項目停止。
+            if (entry.Before is not null && entry.Restore is FileSnapshot recorded && MatchesRecordedLegacyStaging(legacy, recorded)) {
+                inventory.Add(legacy, recorded);
+            }
+        }
+
+        private bool MatchesRecordedLegacyStaging(string legacy, FileSnapshot recorded) {
+            if (!File.Exists(legacy)) {
+                return false;
+            }
+
+            try {
+                using SafeFileHandle handle = OpenEntry(root, legacy, false, false, true);
+                FileEntryInfo info = GetFileEntryInfo(handle);
+                // 檔案身分或長度已不同時不讀內容，超過大小上限的外來檔也就不會讓交易驗證失敗。
+                if (info.Identity != recorded.Identity || info.Length != recorded.Length) {
+                    return false;
+                }
+
+                return CaptureFileSnapshot(handle, legacy, 128 * 1024 * 1024, null) == recorded;
+            } catch (Exception failure) when (failure is IOException or InvalidDataException or UnauthorizedAccessException) {
+                // 無法讀取或讀取期間被改動的舊式檔案無法證明屬於交易，視為不相符並保留。
+                return false;
+            }
+        }
 
         private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
 
@@ -671,7 +997,8 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
 
         private sealed record Entry(string RelativePath, FileIdentity? ParentIdentity, string AnchorPath, FileIdentity AnchorIdentity,
             FileSnapshot? Before, ContentDigest? After,
-            string Name, FileSnapshot? Backup, FileSnapshot? Apply, FileSnapshot? Restore, RenameIntent Intent);
+            string Name, FileSnapshot? Backup, FileSnapshot? Apply, FileSnapshot? Restore, RenameIntent Intent,
+            FileSnapshot? External = null);
 
         private sealed record TransactionManifest(int SchemaVersion, Guid TransactionId, ClaudeDesktopRootBinding Binding,
             FileIdentity RootIdentity, FileIdentity DirectoryIdentity, IReadOnlyList<Entry> Entries, bool Prepared);

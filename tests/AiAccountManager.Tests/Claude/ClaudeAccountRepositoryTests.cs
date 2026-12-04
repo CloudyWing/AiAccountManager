@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Windows.Claude;
@@ -281,6 +282,137 @@ public sealed class WindowsClaudeAccountRepositoryTests {
         Assert.That(restored.CurrentStage, Is.EqualTo(ClaudeSwitchTransaction.Stage.HistoryPreparationStarted));
     }
 
+    [Test]
+    public async Task SaveSwitchTransactionAsync_SwitchFailureCode_RoundTripsAndRejectsOverlongValue() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeSwitchTransaction transaction = new(
+            Guid.NewGuid(), ProfileId, AccountId, 2, 1, workspace.Installation.InstallationId,
+            ClaudeSwitchTransaction.Stage.RecoveryRequired, ClaudeTestData.Now.AddMinutes(-1), ClaudeTestData.Now,
+            "rollback:IOException", ClaudeSwitchTransaction.Stage.TargetLaunched,
+            ProvenanceSchemaVersion: 1, RootBinding: workspace.Installation.Binding,
+            SwitchFailureCode: "target_identity_unverified"
+        );
+
+        await repository.SaveSwitchTransactionAsync(transaction, CancellationToken.None);
+        ClaudeSwitchTransaction? restored = await repository.LoadSwitchTransactionAsync(CancellationToken.None);
+
+        Assert.That(restored, Is.Not.Null);
+        Assert.That(restored!.SwitchFailureCode, Is.EqualTo("target_identity_unverified"));
+        Assert.That(restored.FailureCode, Is.EqualTo("rollback:IOException"));
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.SaveSwitchTransactionAsync(
+            transaction with { SwitchFailureCode = new string('x', 121) }, CancellationToken.None));
+    }
+
+    [Test]
+    public async Task SaveSwitchTransactionAsync_NullSwitchFailureCode_RemainsReadableByPublishedStrictReader() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        string appDataPath = Path.Combine(workspace.RootPath, "application-data");
+        CurrentUserDataDirectory dataDirectory = new(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeSwitchTransaction transaction = new(
+            Guid.NewGuid(), ProfileId, AccountId, 2, 1, workspace.Installation.InstallationId,
+            ClaudeSwitchTransaction.Stage.RecoveryRequired, ClaudeTestData.Now.AddMinutes(-1), ClaudeTestData.Now,
+            "rollback:IOException", ClaudeSwitchTransaction.Stage.TargetLaunched,
+            ProvenanceSchemaVersion: 1, RootBinding: workspace.Installation.Binding
+        );
+
+        await repository.SaveSwitchTransactionAsync(transaction, CancellationToken.None);
+
+        byte[] plaintext = ReadJournalPayload(appDataPath);
+        try {
+            using JsonDocument payload = JsonDocument.Parse(plaintext);
+            JsonSerializerOptions publishedOptions = new(JsonSerializerDefaults.Web) {
+                UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+            };
+            publishedOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
+            PublishedV040Transaction? published = JsonSerializer.Deserialize<PublishedV040Transaction>(plaintext, publishedOptions);
+
+            Assert.That(payload.RootElement.TryGetProperty("switchFailureCode", out _), Is.False);
+            Assert.That(payload.RootElement.TryGetProperty("restoreVerified", out _), Is.False);
+            Assert.That(published, Is.Not.Null);
+            Assert.That(published!.FailureCode, Is.EqualTo("rollback:IOException"));
+            Assert.That(published.CurrentStage, Is.EqualTo(ClaudeSwitchTransaction.Stage.RecoveryRequired));
+        } finally {
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    [Test]
+    public async Task SaveSwitchTransactionAsync_RestoreVerified_RoundTripsAndIsOmittedWhenFalse() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        string appDataPath = Path.Combine(workspace.RootPath, "application-data");
+        CurrentUserDataDirectory dataDirectory = new(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeSwitchTransaction transaction = new(
+            Guid.NewGuid(), ProfileId, AccountId, 2, 1, workspace.Installation.InstallationId,
+            ClaudeSwitchTransaction.Stage.RecoveryRequired, ClaudeTestData.Now.AddMinutes(-1), ClaudeTestData.Now,
+            "rollback:IOException", ClaudeSwitchTransaction.Stage.TargetLaunched,
+            ProvenanceSchemaVersion: 1, RootBinding: workspace.Installation.Binding, RestoreVerified: true
+        );
+
+        await repository.SaveSwitchTransactionAsync(transaction, CancellationToken.None);
+        ClaudeSwitchTransaction? restored = await repository.LoadSwitchTransactionAsync(CancellationToken.None);
+
+        Assert.That(restored, Is.Not.Null);
+        Assert.That(restored!.RestoreVerified, Is.True);
+    }
+
+    [Test]
+    public async Task SaveSwitchTransactionAsync_AuthRestoreCookiesOnly_RoundTripsAndIsOmittedWhenFalse() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        string appDataPath = Path.Combine(workspace.RootPath, "application-data");
+        CurrentUserDataDirectory dataDirectory = new(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeSwitchTransaction transaction = new(
+            Guid.NewGuid(), ProfileId, AccountId, 2, 1, workspace.Installation.InstallationId,
+            ClaudeSwitchTransaction.Stage.RecoveryRequired, ClaudeTestData.Now.AddMinutes(-1), ClaudeTestData.Now,
+            "rollback:IOException", ClaudeSwitchTransaction.Stage.TargetLaunched,
+            ProvenanceSchemaVersion: 1, RootBinding: workspace.Installation.Binding, AuthRestoreCookiesOnly: true
+        );
+
+        await repository.SaveSwitchTransactionAsync(transaction, CancellationToken.None);
+        ClaudeSwitchTransaction? restored = await repository.LoadSwitchTransactionAsync(CancellationToken.None);
+        byte[] recordedPayload = ReadJournalPayload(appDataPath);
+        await repository.SaveSwitchTransactionAsync(transaction with { AuthRestoreCookiesOnly = false }, CancellationToken.None);
+        byte[] defaultPayload = ReadJournalPayload(appDataPath);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(restored!.AuthRestoreCookiesOnly, Is.True);
+            Assert.That(System.Text.Encoding.UTF8.GetString(recordedPayload), Does.Contain("authRestoreCookiesOnly"));
+            Assert.That(System.Text.Encoding.UTF8.GetString(defaultPayload), Does.Not.Contain("authRestoreCookiesOnly"));
+        }
+    }
+
+    private static byte[] ReadJournalPayload(string appDataPath) {
+        string journalPath = Path.Combine(appDataPath, "claude-profiles", "switch-transaction.json");
+        using JsonDocument envelope = JsonDocument.Parse(File.ReadAllBytes(journalPath));
+        byte[] protectedPayload = Convert.FromBase64String(envelope.RootElement.GetProperty("protectedPayloadBase64").GetString()!);
+        try {
+            return new DpapiSecretProtector().Unprotect(protectedPayload);
+        } finally {
+            CryptographicOperations.ZeroMemory(protectedPayload);
+        }
+    }
+
+    // 已發佈 v0.4.0 的 ClaudeSwitchTransaction 欄位集合，不含 SwitchFailureCode。
+    private sealed record PublishedV040Transaction(
+        Guid TransactionId,
+        Guid SourceProfileId,
+        Guid TargetProfileId,
+        long SourceProfileRevision,
+        long TargetProfileRevision,
+        string InstallationId,
+        ClaudeSwitchTransaction.Stage CurrentStage,
+        DateTimeOffset StartedAtUtc,
+        DateTimeOffset UpdatedAtUtc,
+        string? FailureCode,
+        ClaudeSwitchTransaction.Stage? RecoveryFromStage = null,
+        int ProvenanceSchemaVersion = 0,
+        ClaudeDesktopRootBinding? RootBinding = null
+    );
+
     [TestCase(ClaudeSwitchTransaction.Stage.DesktopClosed, 1, true)]
     [TestCase(ClaudeSwitchTransaction.Stage.DesktopClosed, 2, false)]
     [TestCase(ClaudeSwitchTransaction.Stage.Prepared, 1, false)]
@@ -430,7 +562,7 @@ public sealed class WindowsClaudeAccountRepositoryTests {
         JsonSerializerOptions options = new(JsonSerializerDefaults.Web) {
             WriteIndented = true
         };
-        options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
+        options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
         string catalogPath = Path.Combine(appDataPath, "claude-profiles", "catalog.json");
         Directory.CreateDirectory(Path.GetDirectoryName(catalogPath)!);
         File.WriteAllBytes(
