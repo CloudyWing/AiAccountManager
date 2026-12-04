@@ -22,4 +22,5 @@ jobs:
     with:
       solution: AiAccountManager.slnx
       global-json-file: global.json
-      test-args: --filter TestCategory!=UI
+      # 效能測試的時限以本機磁碟為準，共用 runner 的磁碟速度不穩定，只在本機執行。
+      test-args: --filter TestCategory!=UI&TestCategory!=Performance
