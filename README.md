@@ -46,7 +46,23 @@ Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。�
 winget install CloudyWing.AiAccountManager
 ```
 
-每次發佈正式版時，release workflow 會自動把 manifest 以 PR 提交至 `microsoft/winget-pkgs`。PR 經 winget-pkgs 審核合併後，該版本才能用上述命令安裝；審核期間請改用 GitHub Releases 的安裝檔。以本機 manifest 安裝的步驟見 [docs/packaging.md](docs/packaging.md)。
+每次發佈正式版時，release workflow 會自動把 manifest 以 PR 提交至 `microsoft/winget-pkgs`。PR 經 winget-pkgs 審核合併後，該版本才能用上述命令安裝；審核期間請改用 GitHub Releases 的安裝檔。
+
+## 疑難排解
+
+### 解除安裝後重新安裝顯示「已安裝」
+
+症狀：解除安裝後執行 Setup，出現「AI 帳號管理工具 已安裝」對話框；按「修復」後回報無法移除現有的應用程式目錄。
+
+Setup 只要 `%LOCALAPPDATA%\ai-account-manager` 不是空的就判定已安裝。從 v0.3.0 以前的版本開啟、尚未重新啟動的 Claude Desktop 或瀏覽器會佔用安裝目錄，解除安裝後留下空的 `current` 目錄。
+
+處置步驟：
+
+1. 完全結束 Claude Desktop（含系統匣圖示）與瀏覽器。瀏覽器關閉視窗後可能仍有背景程序，需在工作管理員確認已無該瀏覽器的程序。
+2. 確認 `%LOCALAPPDATA%\ai-account-manager` 內只剩空目錄後，刪除整個 `%LOCALAPPDATA%\ai-account-manager`。若刪除仍失敗，登出 Windows 再重新登入後重試。
+3. 重新執行 Setup。
+
+使用者資料保存在 `%LOCALAPPDATA%\AiAccountManager\data`，不受上述步驟影響。
 
 ## 開發
 
@@ -95,7 +111,7 @@ Codex Desktop 的 `%USERPROFILE%\.codex\auth.json` 只在使用者保存登入�
 package-windows.ps1 需要本機的 app-server ZIP cache 與 Velopack CLI。Velopack CLI 以 dotnet local tool 宣告於 .config\dotnet-tools.json，腳本會先執行 `dotnet tool restore` 再呼叫 `dotnet tool run vpk`。app-server ZIP 預設讀取 repository .local 目錄，也可提供可攜參數：
 
 ```powershell
-pwsh -NoProfile -File .\scripts\package-windows.ps1 -Version 0.4.1 -AppServerZipPath .\.local\cache\codex-app-server\rust-v0.162.1\codex-app-server-x86_64-pc-windows-msvc.exe.zip
+pwsh -NoProfile -File .\scripts\package-windows.ps1 -Version <version> -AppServerZipPath .\.local\cache\codex-app-server\rust-v0.162.1\codex-app-server-x86_64-pc-windows-msvc.exe.zip
 ```
 
 需要改用其他位置的 vpk.exe 時，以 `-VpkToolPath` 指定。
