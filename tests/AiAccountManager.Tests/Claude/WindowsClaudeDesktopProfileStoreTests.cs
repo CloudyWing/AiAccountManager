@@ -67,15 +67,15 @@ public sealed class WindowsClaudeDesktopProfileStoreTests {
         if (duringRollback) {
             await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
             await Assert.CatchAsync<IOException>(() => interrupted.RestoreTransactionAsync(
-                workspace.Installation, transactionId, CancellationToken.None));
+                workspace.Installation, transactionId, false, CancellationToken.None));
         } else {
             await Assert.CatchAsync<IOException>(() => interrupted.ApplyRestoreAsync(
                 workspace.Installation, transactionId, CancellationToken.None));
         }
 
         WindowsClaudeDesktopProfileStore restarted = CreateStore(new FakeProcessController());
-        await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, CancellationToken.None);
-        await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, CancellationToken.None);
+        await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, false, CancellationToken.None);
+        await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, false, CancellationToken.None);
 
         Assert.That(observed, Is.EqualTo(renameNumber));
         foreach (KeyValuePair<string, byte[]> original in originals) {
@@ -105,6 +105,81 @@ public sealed class WindowsClaudeDesktopProfileStoreTests {
     }
 
     [Test]
+    public async Task Transaction_ForeignZeroFilledFilesAtGuessableNames_ArePreservedAndNotTreatedAsResidue() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        ClaudeAccountProfile.DesktopSnapshot target = await CaptureSnapshotAsync(store, workspace.Installation);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareRestoreAsync(workspace.Installation, target with { Cookies = [90] }, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        string transactionPath = Path.Combine(workspace.DataRootPath, ".ai-account-manager-auth-transactions", transactionId.ToString("N"));
+        // 舊式、可預測的檔名：其他程序建立的全零檔案沒有本交易的所有權標記，不能被當成 staging 或 pending 殘留。
+        string foreignStaging = Path.Combine(transactionPath, "000000.restore");
+        string foreignPending = Path.Combine(transactionPath, "file-transaction.json.pending");
+        File.WriteAllBytes(foreignStaging, new byte[64]);
+        File.WriteAllBytes(foreignPending, new byte[64]);
+
+        WindowsClaudeDesktopProfileStore restarted = CreateStore(new FakeProcessController());
+        await Assert.CatchAsync<IOException>(() => restarted.RestoreTransactionAsync(
+            workspace.Installation, transactionId, false, CancellationToken.None
+        ));
+        await Assert.CatchAsync<IOException>(() => restarted.CommitTransactionAsync(
+            workspace.Installation, transactionId, CancellationToken.None
+        ));
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(foreignStaging), Is.EqualTo(new byte[64]));
+            Assert.That(File.ReadAllBytes(foreignPending), Is.EqualTo(new byte[64]));
+        }
+    }
+
+    [Test]
+    public async Task Transaction_OversizedForeignFileAtLegacyStagingName_RestoresLiveAndCleanupStops() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        ClaudeAccountProfile.DesktopSnapshot target = await CaptureSnapshotAsync(store, workspace.Installation);
+        Dictionary<string, byte[]> originals = ProfileFilePaths(workspace.DataRootPath)
+            .ToDictionary(path => path, File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareRestoreAsync(workspace.Installation, target with { Cookies = [90] }, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        // 帶標記的 staging 已寫出並記錄，第一次發布前中斷。
+        WindowsClaudeDesktopProfileStore interrupted = CreateStore(new FakeProcessController(), null, (operation, _) => {
+            if (operation == "before-restore-publish") {
+                throw new IOException("Synthetic interruption before publishing the recorded staging.");
+            }
+        });
+        await Assert.CatchAsync<IOException>(() => interrupted.RestoreTransactionAsync(
+            workspace.Installation, transactionId, false, CancellationToken.None
+        ));
+        string transactionPath = Path.Combine(workspace.DataRootPath, ".ai-account-manager-auth-transactions", transactionId.ToString("N"));
+        string taggedStaging = Directory.GetFiles(transactionPath, "*.restore-*").First();
+        // 其他程序在舊式檔名放了超過快照大小上限的檔案。
+        string foreignPath = Path.Combine(transactionPath, Path.GetFileName(taggedStaging).Split(".restore-")[0] + ".restore");
+        long foreignLength = 128L * 1024 * 1024 + 1;
+        using (FileStream stream = new(foreignPath, FileMode.CreateNew, FileAccess.Write)) {
+            stream.SetLength(foreignLength);
+        }
+
+        WindowsClaudeDesktopProfileStore restarted = CreateStore(new FakeProcessController());
+        await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, false, CancellationToken.None);
+        await Assert.CatchAsync<IOException>(() => restarted.CommitTransactionAsync(
+            workspace.Installation, transactionId, CancellationToken.None
+        ));
+
+        using (Assert.EnterMultipleScope()) {
+            foreach (KeyValuePair<string, byte[]> original in originals) {
+                Assert.That(File.ReadAllBytes(original.Key), Is.EqualTo(original.Value), original.Key);
+            }
+
+            Assert.That(new FileInfo(foreignPath).Length, Is.EqualTo(foreignLength));
+            Assert.That(Directory.Exists(transactionPath), Is.True);
+        }
+    }
+
+    [Test]
     public async Task Transaction_ExternallyChangedLiveFilePreservesAllRecoveryEvidence() {
         using WindowsClaudeTestWorkspace workspace = new();
         CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
@@ -119,11 +194,330 @@ public sealed class WindowsClaudeDesktopProfileStoreTests {
         Dictionary<string, byte[]> evidence = Directory.GetFiles(transactionPath).ToDictionary(path => path, File.ReadAllBytes);
 
         WindowsClaudeDesktopProfileStore restarted = CreateStore(new FakeProcessController());
-        await Assert.CatchAsync<IOException>(() => restarted.RestoreTransactionAsync(workspace.Installation, transactionId, CancellationToken.None));
+        await Assert.CatchAsync<IOException>(() => restarted.RestoreTransactionAsync(workspace.Installation, transactionId, false, CancellationToken.None));
 
         Assert.That(File.ReadAllBytes(cookiePath), Is.EqualTo(new byte[] { 99, 100 }));
         foreach (KeyValuePair<string, byte[]> entry in evidence) {
             Assert.That(File.ReadAllBytes(entry.Key), Is.EqualTo(entry.Value));
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Transaction_ReplaceExternalLiveChanges_RestoresOriginalAndKeepsRewrittenFilesAsEvidence(
+        bool manifestFromPreviousVersion
+    ) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        ClaudeAccountProfile.DesktopSnapshot target = await CaptureSnapshotAsync(store, workspace.Installation);
+        target = target with {
+            TokenCacheJson = """{"accessToken":"synthetic-target-token"}""",
+            LastKnownAccountUuid = "22222222-2222-4222-8222-222222222222",
+            Cookies = [20, 21], CookieJournal = [22], CookieWriteAheadLog = [23], CookieSharedMemory = [24]
+        };
+        Dictionary<string, byte[]> originals = ProfileFilePaths(workspace.DataRootPath)
+            .ToDictionary(path => path, File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareRestoreAsync(workspace.Installation, target, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        // Desktop 以目標帳號執行期間刷新 token 並改寫 Cookie。
+        string configPath = Path.Combine(workspace.DataRootPath, "config.json");
+        string cookiePath = Path.Combine(workspace.DataRootPath, "Network", "Cookies");
+        byte[] rewrittenConfig = "{\"rewritten\":true}"u8.ToArray();
+        File.WriteAllBytes(configPath, rewrittenConfig);
+        File.WriteAllBytes(cookiePath, [99, 100]);
+        string transactionPath = Path.Combine(workspace.DataRootPath, ".ai-account-manager-auth-transactions", transactionId.ToString("N"));
+        if (manifestFromPreviousVersion) {
+            string manifestPath = Path.Combine(transactionPath, "file-transaction.json");
+            JsonNode manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+            foreach (JsonNode? entry in manifest["Entries"]!.AsArray()) {
+                entry!.AsObject().Remove("External");
+            }
+
+            File.WriteAllText(manifestPath, manifest.ToJsonString());
+        }
+
+        WindowsClaudeDesktopProfileStore restarted = CreateStore(new FakeProcessController());
+        await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, true, CancellationToken.None);
+        await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, true, CancellationToken.None);
+
+        string[] evidence = Directory.GetFiles(transactionPath, "*.rollback-external");
+        using (Assert.EnterMultipleScope()) {
+            foreach (KeyValuePair<string, byte[]> original in originals) {
+                Assert.That(File.ReadAllBytes(original.Key), Is.EqualTo(original.Value), original.Key);
+            }
+
+            Assert.That(evidence.Select(File.ReadAllBytes), Is.EquivalentTo(new[] { rewrittenConfig, new byte[] { 99, 100 } }));
+        }
+
+        await restarted.CommitTransactionAsync(workspace.Installation, transactionId, CancellationToken.None);
+
+        Assert.That(Directory.Exists(transactionPath), Is.False);
+        Assert.That(File.ReadAllBytes(configPath), Is.EqualTo(originals[configPath]));
+    }
+
+    [Test]
+    public async Task Transaction_ReplaceExternalLiveChanges_RemovesSidecarCreatedAfterApply() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: false);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        ClaudeAccountProfile.DesktopSnapshot target = await CaptureSnapshotAsync(store, workspace.Installation);
+        target = target with { Cookies = [20, 21] };
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareRestoreAsync(workspace.Installation, target, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        string walPath = Path.Combine(workspace.DataRootPath, "Network", "Cookies-wal");
+        File.WriteAllBytes(walPath, [7, 7, 7]);
+
+        await store.RestoreTransactionAsync(workspace.Installation, transactionId, true, CancellationToken.None);
+
+        string transactionPath = Path.Combine(workspace.DataRootPath, ".ai-account-manager-auth-transactions", transactionId.ToString("N"));
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.Exists(walPath), Is.False);
+            Assert.That(Directory.GetFiles(transactionPath, "*.rollback-external").Select(File.ReadAllBytes),
+                Is.EquivalentTo(new[] { new byte[] { 7, 7, 7 } }));
+        }
+
+        await store.CommitTransactionAsync(workspace.Installation, transactionId, CancellationToken.None);
+
+        Assert.That(Directory.Exists(transactionPath), Is.False);
+    }
+
+    [Test]
+    public async Task Transaction_ReplaceExternalLiveChanges_InterruptedBeforeMove_RecapturesLaterRewrite() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        ClaudeAccountProfile.DesktopSnapshot target = await CaptureSnapshotAsync(store, workspace.Installation);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareRestoreAsync(workspace.Installation, target with { Cookies = [90] }, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        string cookiePath = Path.Combine(workspace.DataRootPath, "Network", "Cookies");
+        byte[] original = [3, 1, 4, 1, 5, 9];
+        File.WriteAllBytes(cookiePath, [99, 100]);
+        bool interrupted = false;
+        WindowsClaudeDesktopProfileStore interruptedStore = CreateStore(new FakeProcessController(), null, (operation, _) => {
+            if (!interrupted && operation == "before-restore-external") {
+                interrupted = true;
+                throw new IOException("Synthetic interruption before moving the rewritten file.");
+            }
+        });
+        await Assert.CatchAsync<IOException>(() => interruptedStore.RestoreTransactionAsync(
+            workspace.Installation, transactionId, true, CancellationToken.None));
+        // 中斷期間 live 檔又被改寫，重試必須以新內容重新擷取快照。
+        byte[] rewrittenAgain = [55, 56, 57];
+        File.WriteAllBytes(cookiePath, rewrittenAgain);
+
+        WindowsClaudeDesktopProfileStore restarted = CreateStore(new FakeProcessController());
+        await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, true, CancellationToken.None);
+
+        string transactionPath = Path.Combine(workspace.DataRootPath, ".ai-account-manager-auth-transactions", transactionId.ToString("N"));
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(interrupted, Is.True);
+            Assert.That(File.ReadAllBytes(cookiePath), Is.EqualTo(original));
+            Assert.That(Directory.GetFiles(transactionPath, "*.rollback-external").Select(File.ReadAllBytes),
+                Is.EquivalentTo(new[] { rewrittenAgain }));
+        }
+    }
+
+    [Test]
+    public async Task Transaction_ReplaceExternalLiveChanges_LiveFileDeletedAfterApply_RestoresOriginal() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        ClaudeAccountProfile.DesktopSnapshot target = await CaptureSnapshotAsync(store, workspace.Installation);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareRestoreAsync(workspace.Installation, target with { Cookies = [90] }, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        string cookiePath = Path.Combine(workspace.DataRootPath, "Network", "Cookies");
+        File.Delete(cookiePath);
+
+        await store.RestoreTransactionAsync(workspace.Installation, transactionId, true, CancellationToken.None);
+
+        Assert.That(File.ReadAllBytes(cookiePath), Is.EqualTo(new byte[] { 3, 1, 4, 1, 5, 9 }));
+    }
+
+    [Test]
+    public async Task Transaction_ReplaceExternalLiveChanges_DesktopRunning_DoesNotMoveRewrittenFile() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        FakeProcessController controller = new();
+        WindowsClaudeDesktopProfileStore store = CreateStore(controller);
+        ClaudeAccountProfile.DesktopSnapshot target = await CaptureSnapshotAsync(store, workspace.Installation);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareRestoreAsync(workspace.Installation, target with { Cookies = [90] }, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        string cookiePath = Path.Combine(workspace.DataRootPath, "Network", "Cookies");
+        File.WriteAllBytes(cookiePath, [99, 100]);
+        controller.Status = IClaudeDesktopProcessController.ProcessStatus.Running;
+
+        await Assert.CatchAsync<Exception>(() => store.RestoreTransactionAsync(workspace.Installation, transactionId, true, CancellationToken.None));
+
+        string transactionPath = Path.Combine(workspace.DataRootPath, ".ai-account-manager-auth-transactions", transactionId.ToString("N"));
+        Assert.That(File.ReadAllBytes(cookiePath), Is.EqualTo(new byte[] { 99, 100 }));
+        Assert.That(Directory.GetFiles(transactionPath, "*.rollback-external"), Is.Empty);
+    }
+
+    [Test]
+    public async Task Transaction_RestoreCookiesOnly_KeepsLiveConfigAndRestoresCookiesWithExternalEvidence() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        ClaudeAccountProfile.DesktopSnapshot target = await CaptureSnapshotAsync(store, workspace.Installation);
+        target = target with {
+            TokenCacheJson = """{"accessToken":"synthetic-target-token"}""",
+            LastKnownAccountUuid = "22222222-2222-4222-8222-222222222222",
+            Cookies = [20, 21], CookieJournal = [22], CookieWriteAheadLog = [23], CookieSharedMemory = [24]
+        };
+        Dictionary<string, byte[]> originals = ProfileFilePaths(workspace.DataRootPath)
+            .ToDictionary(path => path, File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareRestoreAsync(workspace.Installation, target, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        // 使用者登入回來源帳號後，config 是較新的來源 token，Cookie 檔被 Desktop 改寫。
+        string configPath = Path.Combine(workspace.DataRootPath, "config.json");
+        string cookiePath = Path.Combine(workspace.DataRootPath, "Network", "Cookies");
+        byte[] refreshedConfig = "{\"refreshed-source\":true}"u8.ToArray();
+        File.WriteAllBytes(configPath, refreshedConfig);
+        File.WriteAllBytes(cookiePath, [99, 100]);
+        string transactionPath = Path.Combine(workspace.DataRootPath, ".ai-account-manager-auth-transactions", transactionId.ToString("N"));
+
+        await store.RestoreTransactionCookiesAsync(workspace.Installation, transactionId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(configPath), Is.EqualTo(refreshedConfig));
+            foreach (string path in ProfileFilePaths(workspace.DataRootPath).Where(path => path != configPath)) {
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(originals[path]), path);
+            }
+
+            Assert.That(Directory.GetFiles(transactionPath, "*.rollback-external").Select(File.ReadAllBytes),
+                Is.EquivalentTo(new[] { new byte[] { 99, 100 } }));
+        }
+
+        await store.CommitTransactionAsync(workspace.Installation, transactionId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(Directory.Exists(transactionPath), Is.False);
+            Assert.That(File.ReadAllBytes(configPath), Is.EqualTo(refreshedConfig));
+        }
+    }
+
+    [Test]
+    public async Task Transaction_RestoreCookiesOnly_RestartsBeforeAndAfterEveryRename(
+        [Range(1, 8)] int renameNumber,
+        [Values] bool afterRename
+    ) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        FakeProcessController controller = new();
+        WindowsClaudeDesktopProfileStore store = CreateStore(controller);
+        ClaudeAccountProfile.DesktopSnapshot target = await CaptureSnapshotAsync(store, workspace.Installation);
+        target = target with {
+            TokenCacheJson = """{"accessToken":"synthetic-target-token"}""",
+            LastKnownAccountUuid = "22222222-2222-4222-8222-222222222222",
+            Cookies = [20, 21], CookieJournal = [22], CookieWriteAheadLog = [23], CookieSharedMemory = [24]
+        };
+        Dictionary<string, byte[]> originals = ProfileFilePaths(workspace.DataRootPath)
+            .ToDictionary(path => path, File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareRestoreAsync(workspace.Installation, target, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        string configPath = Path.Combine(workspace.DataRootPath, "config.json");
+        byte[] refreshedConfig = "{\"refreshed-source\":true}"u8.ToArray();
+        File.WriteAllBytes(configPath, refreshedConfig);
+        int observed = 0;
+        ClaudeDesktopSnapshotFileSystem.Operation selected = afterRename
+            ? ClaudeDesktopSnapshotFileSystem.Operation.AfterRollbackMutation
+            : ClaudeDesktopSnapshotFileSystem.Operation.BeforeRollbackMutation;
+        WindowsClaudeDesktopProfileStore interrupted = CreateStore(controller, (operation, _) => {
+            if (operation == selected && ++observed == renameNumber) {
+                throw new IOException("Synthetic process interruption.");
+            }
+        });
+
+        await Assert.CatchAsync<IOException>(() => interrupted.RestoreTransactionCookiesAsync(
+            workspace.Installation, transactionId, CancellationToken.None));
+
+        WindowsClaudeDesktopProfileStore restarted = CreateStore(new FakeProcessController());
+        await restarted.RestoreTransactionCookiesAsync(workspace.Installation, transactionId, CancellationToken.None);
+        await restarted.RestoreTransactionCookiesAsync(workspace.Installation, transactionId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(observed, Is.EqualTo(renameNumber));
+            Assert.That(File.ReadAllBytes(configPath), Is.EqualTo(refreshedConfig));
+            foreach (string path in ProfileFilePaths(workspace.DataRootPath).Where(path => path != configPath)) {
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(originals[path]), path);
+            }
+        }
+
+        await restarted.CommitTransactionAsync(workspace.Installation, transactionId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(Directory.Exists(Path.Combine(workspace.DataRootPath, ".ai-account-manager-auth-transactions", transactionId.ToString("N"))), Is.False);
+            Assert.That(File.ReadAllBytes(configPath), Is.EqualTo(refreshedConfig));
+        }
+    }
+
+    [Test]
+    public async Task Transaction_RestoreCookiesOnly_DesktopRunning_DoesNotWriteLiveFiles() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        FakeProcessController controller = new();
+        WindowsClaudeDesktopProfileStore store = CreateStore(controller);
+        ClaudeAccountProfile.DesktopSnapshot target = await CaptureSnapshotAsync(store, workspace.Installation);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareRestoreAsync(workspace.Installation, target with { Cookies = [90] }, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        string configPath = Path.Combine(workspace.DataRootPath, "config.json");
+        string cookiePath = Path.Combine(workspace.DataRootPath, "Network", "Cookies");
+        byte[] refreshedConfig = "{\"refreshed-source\":true}"u8.ToArray();
+        File.WriteAllBytes(configPath, refreshedConfig);
+        File.WriteAllBytes(cookiePath, [99, 100]);
+        controller.Status = IClaudeDesktopProcessController.ProcessStatus.Running;
+
+        Exception? failure = await Assert.CatchAsync<Exception>(() => store.RestoreTransactionCookiesAsync(
+            workspace.Installation, transactionId, CancellationToken.None));
+
+        Assert.That(failure, Has.Message.Contains("must remain NotRunning"));
+        string transactionPath = Path.Combine(workspace.DataRootPath, ".ai-account-manager-auth-transactions", transactionId.ToString("N"));
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(configPath), Is.EqualTo(refreshedConfig));
+            Assert.That(File.ReadAllBytes(cookiePath), Is.EqualTo(new byte[] { 99, 100 }));
+            Assert.That(Directory.GetFiles(transactionPath, "*.rollback-external"), Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Transaction_RestoreCookiesOnly_ConfigOpenedForWriteByAnotherHandle_StillRestoresCookies() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        ClaudeAccountProfile.DesktopSnapshot target = await CaptureSnapshotAsync(store, workspace.Installation);
+        target = target with { Cookies = [20, 21], CookieJournal = [22], CookieWriteAheadLog = [23], CookieSharedMemory = [24] };
+        Dictionary<string, byte[]> originals = ProfileFilePaths(workspace.DataRootPath)
+            .ToDictionary(path => path, File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareRestoreAsync(workspace.Installation, target, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        string configPath = Path.Combine(workspace.DataRootPath, "config.json");
+        byte[] refreshedConfig = "{\"refreshed-source\":true}"u8.ToArray();
+        File.WriteAllBytes(configPath, refreshedConfig);
+        string transactionPath = Path.Combine(workspace.DataRootPath, ".ai-account-manager-auth-transactions", transactionId.ToString("N"));
+
+        // 身分讀取等其他程序可能持有允許共用讀取的 config 寫入控制代碼，保留的 config 不應因此阻斷 Cookie 還原。
+        using (FileStream writer = new(configPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {
+            await store.RestoreTransactionCookiesAsync(workspace.Installation, transactionId, CancellationToken.None);
+            await store.CommitTransactionAsync(workspace.Installation, transactionId, CancellationToken.None);
+        }
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(configPath), Is.EqualTo(refreshedConfig));
+            foreach (string path in ProfileFilePaths(workspace.DataRootPath).Where(path => path != configPath)) {
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(originals[path]), path);
+            }
+
+            Assert.That(Directory.Exists(transactionPath), Is.False);
         }
     }
 
@@ -149,7 +543,6 @@ public sealed class WindowsClaudeDesktopProfileStoreTests {
             ".ai-account-manager-auth-transactions",
             transactionId.ToString("N")
         );
-        string pendingPath = Path.Combine(transactionPath, "file-transaction.json.pending");
         string manifestPath = Path.Combine(transactionPath, "file-transaction.json");
 
         try {
@@ -160,7 +553,7 @@ public sealed class WindowsClaudeDesktopProfileStoreTests {
                 CancellationToken.None
             ));
 
-            Assert.That(File.Exists(pendingPath), Is.True);
+            Assert.That(Directory.GetFiles(transactionPath, "file-transaction.json.*.pending"), Has.Length.EqualTo(1));
             Assert.That(File.Exists(manifestPath), Is.False);
             foreach (KeyValuePair<string, byte[]> original in originals) {
                 Assert.That(File.ReadAllBytes(original.Key), Is.EqualTo(original.Value), original.Key);
@@ -175,7 +568,7 @@ public sealed class WindowsClaudeDesktopProfileStoreTests {
                 CancellationToken.None
             ));
 
-            Assert.That(File.Exists(pendingPath), Is.True);
+            Assert.That(Directory.GetFiles(transactionPath, "file-transaction.json.*.pending"), Has.Length.EqualTo(1));
             Assert.That(File.ReadAllBytes(unknownPath), Is.EqualTo(new byte[] { 31, 32 }));
             foreach (KeyValuePair<string, byte[]> original in originals) {
                 Assert.That(File.ReadAllBytes(original.Key), Is.EqualTo(original.Value), original.Key);
@@ -615,7 +1008,7 @@ public sealed class WindowsClaudeDesktopProfileStoreTests {
             WindowsClaudeDesktopProfileStore restarted = CreateStore(new FakeProcessController());
             foreach (string transactionDirectory in TransactionDirectories(workspace.DataRootPath)) {
                 Guid transactionId = Guid.ParseExact(Path.GetFileName(transactionDirectory), "N");
-                await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, CancellationToken.None);
+                await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, false, CancellationToken.None);
             }
 
             Assert.That(File.ReadAllBytes(configPath), Is.EqualTo(originalConfig));
@@ -673,7 +1066,7 @@ public sealed class WindowsClaudeDesktopProfileStoreTests {
             WindowsClaudeDesktopProfileStore restarted = CreateStore(new FakeProcessController());
             foreach (string transactionDirectory in TransactionDirectories(workspace.DataRootPath)) {
                 Guid transactionId = Guid.ParseExact(Path.GetFileName(transactionDirectory), "N");
-                await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, CancellationToken.None);
+                await restarted.RestoreTransactionAsync(workspace.Installation, transactionId, false, CancellationToken.None);
             }
 
             Assert.That(File.ReadAllBytes(configPath), Is.EqualTo(originalConfig));

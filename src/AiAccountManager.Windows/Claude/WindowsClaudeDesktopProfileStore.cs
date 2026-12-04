@@ -303,7 +303,7 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
             await ApplyRestoreAsync(installation, transactionId, cancellationToken).ConfigureAwait(false);
         } catch (Exception applyFailure) {
             try {
-                await RestoreTransactionAsync(installation, transactionId, CancellationToken.None).ConfigureAwait(false);
+                await RestoreTransactionAsync(installation, transactionId, false, CancellationToken.None).ConfigureAwait(false);
             } catch (Exception restoreFailure) {
                 throw new AggregateException("Claude profile transaction requires recovery.", applyFailure, restoreFailure);
             }
@@ -358,8 +358,20 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
 
     /// <inheritdoc />
     public Task RestoreTransactionAsync(IClaudeDesktopInstallationLocator.Installation installation, Guid transactionId,
+        bool replaceExternalLiveChanges, CancellationToken cancellationToken) {
+        return CreateTransaction(installation, transactionId).RestoreAsync(cancellationToken, replaceExternalLiveChanges);
+    }
+
+    /// <inheritdoc />
+    public Task RestoreTransactionCookiesAsync(IClaudeDesktopInstallationLocator.Installation installation, Guid transactionId,
         CancellationToken cancellationToken) {
-        return CreateTransaction(installation, transactionId).RestoreAsync(cancellationToken);
+        string root = ValidateInstallation(installation);
+        string config = ClaudeWindowsPathSafety.ResolveContainedPath(root, ConfigFileName);
+        return CreateTransaction(installation, transactionId).RestoreAsync(
+            cancellationToken,
+            replaceExternalLiveChanges: true,
+            preservedLivePaths: [config]
+        );
     }
 
     /// <inheritdoc />

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -1179,6 +1180,289 @@ public sealed class WindowsClaudeSessionHistoryStoreTests {
         Assert.That(File.ReadAllBytes(transcriptPath), Is.EqualTo(transcriptContent));
     }
 
+    [TestCase(ClaudeSessionHistoryCleanupIntent.Committed)]
+    [TestCase(ClaudeSessionHistoryCleanupIntent.Preparation)]
+    [Category("Performance")]
+    public async Task CommitAsync_ThousandTargetSessionFiles_CompletesCleanupInLinearTime(
+        ClaudeSessionHistoryCleanupIntent cleanupIntent
+    ) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        (_, string targetIndexPath, _, _) = CreateHistoryInputs(workspace);
+        for (int i = 0; i < 1000; i++) {
+            File.WriteAllText(
+                Path.Combine(targetIndexPath, $"local_{i:D4}.json"),
+                $"{{\"cliSessionId\":\"55555555-5555-4555-8555-{i:D12}\"}}"
+            );
+        }
+
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        if (cleanupIntent == ClaudeSessionHistoryCleanupIntent.Committed) {
+            await PrepareAndApply(store, workspace.Installation);
+        } else {
+            IClaudeSessionHistoryStore.PreparationResult preparation = await store.PrepareReplacementAsync(
+                workspace.Installation,
+                SourceAccount.ToString("D"),
+                SourceOrganization.ToString("D"),
+                TargetAccount.ToString("D"),
+                TargetOrganization.ToString("D"),
+                TransactionId,
+                CancellationToken.None
+            );
+            Assert.That(preparation.Status, Is.EqualTo(IClaudeSessionHistoryStore.ValidationStatus.Valid));
+        }
+
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        Stopwatch stopwatch = Stopwatch.StartNew();
+        await CommitHistoryAsync(store, workspace.Installation, cleanupIntent);
+        stopwatch.Stop();
+
+        Assert.That(Directory.Exists(transactionPath), Is.False);
+        Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(10)));
+    }
+
+    [Test]
+    [Category("Performance")]
+    public async Task ApplyAndRestore_ThousandSessionFiles_CompleteInBoundedTime() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        (string sourceIndexPath, string targetIndexPath, string targetFilePath, byte[] targetContent) =
+            CreateHistoryInputs(workspace);
+        CreateOverlappingSessionFiles(sourceIndexPath, targetIndexPath, 1000);
+        Dictionary<string, string> targetBefore = HashFiles(targetIndexPath);
+        HistoryTestProcessController processController = new();
+        int renames = 0;
+        WindowsClaudeSessionHistoryStore store = CreateStore(
+            workspace.UserProfilePath,
+            processController,
+            (operation, _) => {
+                if (operation.StartsWith("after-apply-", StringComparison.Ordinal)
+                    || operation.StartsWith("after-restore-", StringComparison.Ordinal)) {
+                    renames++;
+                }
+            }
+        );
+        IClaudeSessionHistoryStore.PreparationResult preparation = await store.PrepareReplacementAsync(
+            workspace.Installation,
+            SourceAccount.ToString("D"),
+            SourceOrganization.ToString("D"),
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+        Assert.That(preparation.Status, Is.EqualTo(IClaudeSessionHistoryStore.ValidationStatus.Valid));
+
+        Stopwatch applyStopwatch = Stopwatch.StartNew();
+        await store.ApplyReplacementAsync(
+            workspace.Installation,
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+        applyStopwatch.Stop();
+        Assert.That(File.Exists(targetFilePath), Is.False);
+
+        Stopwatch restoreStopwatch = Stopwatch.StartNew();
+        await store.RestoreTargetAsync(
+            workspace.Installation,
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+        restoreStopwatch.Stop();
+
+        TestContext.Out.WriteLine(
+            $"apply={applyStopwatch.Elapsed.TotalSeconds:F2}s restore={restoreStopwatch.Elapsed.TotalSeconds:F2}s "
+            + $"statusCalls={processController.StatusCallCount} renames={renames}"
+        );
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(HashFiles(targetIndexPath), Is.EqualTo(targetBefore));
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(applyStopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)));
+            Assert.That(restoreStopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)));
+            // 每次搬移前都查詢程序狀態。
+            Assert.That(processController.StatusCallCount, Is.GreaterThanOrEqualTo(renames));
+        }
+    }
+
+    [Test]
+    public async Task ApplyReplacement_ProcessBecomesRunningDuringLargeApply_StopsAndRestoresOriginalState() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        (string sourceIndexPath, string targetIndexPath, _, _) = CreateHistoryInputs(workspace);
+        CreateOverlappingSessionFiles(sourceIndexPath, targetIndexPath, 150);
+        Dictionary<string, string> targetBefore = HashFiles(targetIndexPath);
+        HistoryTestProcessController processController = new();
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath, processController);
+        IClaudeSessionHistoryStore.PreparationResult preparation = await store.PrepareReplacementAsync(
+            workspace.Installation,
+            SourceAccount.ToString("D"),
+            SourceOrganization.ToString("D"),
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+        Assert.That(preparation.Status, Is.EqualTo(IClaudeSessionHistoryStore.ValidationStatus.Valid));
+        processController.OnStatusRequest = call => {
+            if (call >= 50) {
+                processController.Status = IClaudeDesktopProcessController.ProcessStatus.Running;
+            }
+        };
+
+        await Assert.CatchAsync<IOException>(async () => await store.ApplyReplacementAsync(
+            workspace.Installation,
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        ));
+
+        Assert.That(processController.StatusCallCount, Is.GreaterThanOrEqualTo(50));
+        Assert.That(HashFiles(targetIndexPath), Is.Not.EqualTo(targetBefore));
+        processController.OnStatusRequest = null;
+        processController.Status = IClaudeDesktopProcessController.ProcessStatus.NotRunning;
+        await store.RestoreTargetAsync(
+            workspace.Installation,
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+
+        Assert.That(HashFiles(targetIndexPath), Is.EqualTo(targetBefore));
+    }
+
+    [TestCase("before-apply-displace", 70, false, false)]
+    [TestCase("after-apply-displace", 70, false, true)]
+    [TestCase("before-apply-publish", 100, false, true)]
+    [TestCase("after-apply-publish", 130, false, false)]
+    [TestCase("after-apply-publish", 130, false, true)]
+    [TestCase("before-restore-displace", 70, true, false)]
+    [TestCase("after-restore-displace", 70, true, false)]
+    [TestCase("before-restore-publish", 70, true, false)]
+    [TestCase("after-restore-publish", 70, true, false)]
+    public async Task ApplyAndRestore_InterruptedInLaterBatch_ResumesAndRestoresOriginalState(
+        string interruption,
+        int ordinal,
+        bool interruptDuringRestore,
+        bool resumeApplyFirst
+    ) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        (string sourceIndexPath, string targetIndexPath, _, _) = CreateHistoryInputs(workspace);
+        CreateOverlappingSessionFiles(sourceIndexPath, targetIndexPath, 150);
+        Dictionary<string, string> sourceFiles = HashFiles(sourceIndexPath);
+        Dictionary<string, string> targetBefore = HashFiles(targetIndexPath);
+        await CreateStore(workspace.UserProfilePath).PrepareReplacementAsync(
+            workspace.Installation,
+            SourceAccount.ToString("D"),
+            SourceOrganization.ToString("D"),
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+        int seen = 0;
+        WindowsClaudeSessionHistoryStore interrupted = CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, _) => {
+                if (operation == interruption && ++seen == ordinal) {
+                    throw new IOException("Synthetic interruption inside a later manifest batch.");
+                }
+            }
+        );
+        if (interruptDuringRestore) {
+            await CreateStore(workspace.UserProfilePath).ApplyReplacementAsync(
+                workspace.Installation,
+                TargetAccount.ToString("D"),
+                TargetOrganization.ToString("D"),
+                TransactionId,
+                CancellationToken.None
+            );
+            await Assert.CatchAsync<IOException>(() => interrupted.RestoreTargetAsync(
+                workspace.Installation,
+                TargetAccount.ToString("D"),
+                TargetOrganization.ToString("D"),
+                TransactionId,
+                CancellationToken.None
+            ));
+        } else {
+            await Assert.CatchAsync<IOException>(() => interrupted.ApplyReplacementAsync(
+                workspace.Installation,
+                TargetAccount.ToString("D"),
+                TargetOrganization.ToString("D"),
+                TransactionId,
+                CancellationToken.None
+            ));
+        }
+
+        Assert.That(seen, Is.EqualTo(ordinal));
+        WindowsClaudeSessionHistoryStore restarted = CreateStore(workspace.UserProfilePath);
+        if (resumeApplyFirst) {
+            await restarted.ApplyReplacementAsync(
+                workspace.Installation,
+                TargetAccount.ToString("D"),
+                TargetOrganization.ToString("D"),
+                TransactionId,
+                CancellationToken.None
+            );
+            Assert.That(HashFiles(targetIndexPath), Is.EqualTo(sourceFiles));
+        }
+
+        await restarted.RestoreTargetAsync(
+            workspace.Installation,
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+
+        Assert.That(HashFiles(targetIndexPath), Is.EqualTo(targetBefore));
+        await CommitHistoryAsync(restarted, workspace.Installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+        Assert.That(Directory.Exists(GetTransactionPath(workspace.DataRootPath, TransactionId)), Is.False);
+    }
+
+    [Test]
+    public async Task RestoreTarget_InterruptedAfterStagingBeforeManifestSave_ResumesFromStagingFiles() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        (string sourceIndexPath, string targetIndexPath, _, _) = CreateHistoryInputs(workspace);
+        CreateOverlappingSessionFiles(sourceIndexPath, targetIndexPath, 20);
+        Dictionary<string, string> targetBefore = HashFiles(targetIndexPath);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), workspace.Installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        // 還原的 staging 檔先全部寫入，快照在整批寫完後才記入 manifest；在第一次發布 manifest 前中斷。
+        WindowsClaudeSessionHistoryStore interrupted = CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, _) => {
+                if (operation == "before-manifest-publish") {
+                    throw new IOException("Synthetic interruption before the staging snapshots were recorded.");
+                }
+            }
+        );
+
+        await Assert.CatchAsync<IOException>(() => interrupted.RestoreTargetAsync(
+            workspace.Installation,
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        ));
+
+        Assert.That(Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "*.restore-*"), Is.Not.Empty);
+        WindowsClaudeSessionHistoryStore restarted = CreateStore(workspace.UserProfilePath);
+        await restarted.RestoreTargetAsync(
+            workspace.Installation,
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+
+        Assert.That(HashFiles(targetIndexPath), Is.EqualTo(targetBefore));
+        await CommitHistoryAsync(restarted, workspace.Installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+        Assert.That(Directory.Exists(transactionPath), Is.False);
+    }
+
     [Test]
     public async Task CommitAsync_UnknownInsertedAfterInventoryIsPreservedAndRetryable() {
         using WindowsClaudeTestWorkspace workspace = new();
@@ -1760,6 +2044,367 @@ public sealed class WindowsClaudeSessionHistoryStoreTests {
     }
 
     [Test]
+    public async Task RestoreTarget_LiveSessionFileRewrittenAfterApply_ReplacesItAndKeepsEvidence() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, string targetIndexPath, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        await PrepareAndApply(store, installation);
+        // Desktop 以目標帳號執行期間改寫了套用後的 session 檔。
+        string rewrittenPath = Path.Combine(targetIndexPath, "source-app-session.json");
+        byte[] rewritten = "rewritten by desktop"u8.ToArray();
+        File.WriteAllBytes(rewrittenPath, rewritten);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+
+        await store.RestoreTargetAsync(
+            installation,
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+
+        string[] evidence = Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "*.rollback-external");
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(Directory.GetFiles(targetIndexPath).Select(Path.GetFileName), Is.EquivalentTo(new[] { "target-app-session.json" }));
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(evidence, Has.Length.EqualTo(1));
+            Assert.That(File.ReadAllBytes(evidence[0]), Is.EqualTo(rewritten));
+        }
+
+        await CommitHistoryAsync(store, installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+
+        Assert.That(Directory.Exists(transactionPath), Is.False);
+        Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+    }
+
+    [Test]
+    public async Task RestoreTarget_ExternalEvidenceManifest_RemainsReadableByPublishedDefaultReader() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, string targetIndexPath, _, _) = CreateHistoryInputs(workspace);
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        await PrepareAndApply(store, installation);
+        File.WriteAllBytes(Path.Combine(targetIndexPath, "source-app-session.json"), "rewritten by desktop"u8.ToArray());
+
+        await store.RestoreTargetAsync(
+            installation,
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+
+        // 已發佈 v0.4.0 以預設選項讀取 file-transaction.json，未知欄位會被略過而不是拒絕。
+        byte[] manifestBytes = File.ReadAllBytes(
+            Path.Combine(GetTransactionPath(workspace.DataRootPath, TransactionId), "live-files", "file-transaction.json")
+        );
+        using JsonDocument manifestDocument = JsonDocument.Parse(manifestBytes);
+        PublishedV040FileManifest? published = JsonSerializer.Deserialize<PublishedV040FileManifest>(manifestBytes);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(
+                manifestDocument.RootElement.GetProperty("Entries").EnumerateArray()
+                    .Any(entry => entry.TryGetProperty("External", out JsonElement external)
+                        && external.ValueKind == JsonValueKind.Object),
+                Is.True
+            );
+            Assert.That(published, Is.Not.Null);
+            Assert.That(published!.Entries, Is.Not.Empty);
+        }
+    }
+
+    [Test]
+    public async Task RestoreTarget_RerunAfterExternalReplacement_IsIdempotent() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, string targetIndexPath, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        await PrepareAndApply(store, installation);
+        File.WriteAllBytes(Path.Combine(targetIndexPath, "source-app-session.json"), "rewritten"u8.ToArray());
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+
+        await store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        File.Delete(Path.Combine(transactionPath, "history-rollback-completed"));
+        await store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+
+        Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+        Assert.That(Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "*.rollback-external"), Has.Length.EqualTo(1));
+    }
+
+    [Test]
+    public async Task RestoreTarget_AfterRollbackCompleted_IgnoresLaterTargetWritesAndCommitKeepsThem() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, string targetIndexPath, string targetFilePath, _) = CreateHistoryInputs(workspace);
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        await PrepareAndApply(store, installation);
+        await store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        // 還原完成後，使用者重開 Desktop 並以目標帳號使用，目標的 session 檔隨之變動。
+        byte[] laterContent = "written after rollback completed"u8.ToArray();
+        File.WriteAllBytes(targetFilePath, laterContent);
+
+        await store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        await CommitHistoryAsync(store, installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+
+        Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(laterContent));
+        Assert.That(Directory.GetFiles(targetIndexPath).Select(Path.GetFileName), Is.EquivalentTo(new[] { "target-app-session.json" }));
+        Assert.That(Directory.Exists(GetTransactionPath(workspace.DataRootPath, TransactionId)), Is.False);
+    }
+
+    [Test]
+    public async Task RestoreTarget_ForeignFileAddedToTarget_RestoresTransactionFilesAndKeepsForeignFile() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, string targetIndexPath, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        await PrepareAndApply(store, installation);
+        // Desktop 以目標帳號執行期間在目標資料夾新增了交易外的檔案。
+        string foreignPath = Path.Combine(targetIndexPath, "desktop-created.json");
+        byte[] foreignContent = "created by desktop"u8.ToArray();
+        File.WriteAllBytes(foreignPath, foreignContent);
+
+        await store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        await CommitHistoryAsync(store, installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(File.Exists(Path.Combine(targetIndexPath, "source-app-session.json")), Is.False);
+            Assert.That(File.ReadAllBytes(foreignPath), Is.EqualTo(foreignContent));
+            Assert.That(Directory.Exists(GetTransactionPath(workspace.DataRootPath, TransactionId)), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task CommitAsync_PreparationCleanupWithForeignTargetFile_SucceedsAndKeepsForeignFile() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, string targetIndexPath, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        await store.PrepareReplacementAsync(
+            installation,
+            SourceAccount.ToString("D"),
+            SourceOrganization.ToString("D"),
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+        string foreignPath = Path.Combine(targetIndexPath, "desktop-created.json");
+        File.WriteAllBytes(foreignPath, "created by desktop"u8.ToArray());
+
+        await CommitHistoryAsync(store, installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(File.Exists(foreignPath), Is.True);
+            Assert.That(Directory.Exists(GetTransactionPath(workspace.DataRootPath, TransactionId)), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task CommitAsync_PreparationCleanupWithModifiedTargetFile_StillRejects() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, _, string targetFilePath, _) = CreateHistoryInputs(workspace);
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        await store.PrepareReplacementAsync(
+            installation,
+            SourceAccount.ToString("D"),
+            SourceOrganization.ToString("D"),
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+        File.WriteAllBytes(targetFilePath, "modified by desktop"u8.ToArray());
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await CommitHistoryAsync(
+            store, installation, ClaudeSessionHistoryCleanupIntent.Preparation
+        ));
+
+        Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo("modified by desktop"u8.ToArray()));
+        Assert.That(Directory.Exists(GetTransactionPath(workspace.DataRootPath, TransactionId)), Is.True);
+    }
+
+    [Test]
+    public async Task RestoreTarget_TargetCreatedByTransactionHasForeignFile_KeepsDirectoryAndForeignFile() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        string sourceIndexPath = GetIndexPath(workspace.DataRootPath, SourceAccount, SourceOrganization);
+        string targetIndexPath = GetIndexPath(workspace.DataRootPath, TargetAccount, TargetOrganization);
+        Directory.CreateDirectory(sourceIndexPath);
+        File.Copy(Fixture("session-index-source.json"), Path.Combine(sourceIndexPath, "source-app-session.json"));
+        CreateTranscript(workspace.UserProfilePath, CliSessionId, "project-a");
+        await PrepareAndApply(store, installation);
+        Assert.That(Directory.Exists(targetIndexPath), Is.True);
+        string foreignPath = Path.Combine(targetIndexPath, "desktop-created.json");
+        byte[] foreignContent = "created by desktop"u8.ToArray();
+        File.WriteAllBytes(foreignPath, foreignContent);
+
+        await store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        await CommitHistoryAsync(store, installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(Directory.GetFiles(targetIndexPath).Select(Path.GetFileName), Is.EquivalentTo(new[] { "desktop-created.json" }));
+            Assert.That(File.ReadAllBytes(foreignPath), Is.EqualTo(foreignContent));
+            Assert.That(File.Exists(Path.Combine(sourceIndexPath, "source-app-session.json")), Is.True);
+            Assert.That(Directory.Exists(GetTransactionPath(workspace.DataRootPath, TransactionId)), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task RestoreTarget_TargetCreatedByTransactionWithoutForeignFile_StillRemovesCreatedDirectories() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        string sourceIndexPath = GetIndexPath(workspace.DataRootPath, SourceAccount, SourceOrganization);
+        string targetIndexPath = GetIndexPath(workspace.DataRootPath, TargetAccount, TargetOrganization);
+        Directory.CreateDirectory(sourceIndexPath);
+        File.Copy(Fixture("session-index-source.json"), Path.Combine(sourceIndexPath, "source-app-session.json"));
+        CreateTranscript(workspace.UserProfilePath, CliSessionId, "project-a");
+        await PrepareAndApply(store, installation);
+        // Desktop 改寫了交易寫入的檔案，但沒有新增其他檔案。
+        File.WriteAllBytes(Path.Combine(targetIndexPath, "source-app-session.json"), "rewritten by desktop"u8.ToArray());
+
+        await store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(Directory.Exists(targetIndexPath), Is.False);
+            Assert.That(Directory.Exists(Path.GetDirectoryName(targetIndexPath)!), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task RestoreTarget_RewrittenAgainAfterRestore_ReplacesEvidenceWithLatestContent() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, string targetIndexPath, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        await PrepareAndApply(store, installation);
+        string rewrittenPath = Path.Combine(targetIndexPath, "source-app-session.json");
+        File.WriteAllBytes(rewrittenPath, "first rewrite"u8.ToArray());
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        await store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        // 還原完成後同一個檔案又被改寫，使用者再次重試還原。
+        byte[] latest = "second rewrite, longer than the first"u8.ToArray();
+        File.WriteAllBytes(rewrittenPath, latest);
+        File.Delete(Path.Combine(transactionPath, "history-rollback-completed"));
+
+        await store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+
+        string[] evidence = Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "*.rollback-external");
+        using JsonDocument manifest = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(transactionPath, "live-files", "file-transaction.json"))
+        );
+        string[] recorded = manifest.RootElement.GetProperty("Entries").EnumerateArray()
+            .Where(entry => entry.TryGetProperty("External", out JsonElement external) && external.ValueKind == JsonValueKind.Object)
+            .Select(entry => entry.GetProperty("External").GetProperty("Sha256").GetString()!)
+            .ToArray();
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.Exists(rewrittenPath), Is.False);
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(evidence, Has.Length.EqualTo(1));
+            Assert.That(File.ReadAllBytes(evidence[0]), Is.EqualTo(latest));
+            Assert.That(recorded, Is.EqualTo(new[] { Convert.ToHexStringLower(SHA256.HashData(latest)) }));
+        }
+
+        await CommitHistoryAsync(store, installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+        Assert.That(Directory.Exists(transactionPath), Is.False);
+    }
+
+    [Test]
+    public async Task RestoreTarget_PreviousEvidenceTamperedBeforeRetry_StopsAndKeepsEvidence() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, string targetIndexPath, _, _) = CreateHistoryInputs(workspace);
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        await PrepareAndApply(store, installation);
+        string rewrittenPath = Path.Combine(targetIndexPath, "source-app-session.json");
+        File.WriteAllBytes(rewrittenPath, "first rewrite"u8.ToArray());
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        await store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        string evidencePath = Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "*.rollback-external").Single();
+        byte[] tampered = "tampered evidence"u8.ToArray();
+        File.WriteAllBytes(evidencePath, tampered);
+        byte[] latest = "second rewrite"u8.ToArray();
+        File.WriteAllBytes(rewrittenPath, latest);
+        File.Delete(Path.Combine(transactionPath, "history-rollback-completed"));
+
+        await Assert.CatchAsync<IOException>(() => store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        ));
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(evidencePath), Is.EqualTo(tampered));
+            Assert.That(File.ReadAllBytes(rewrittenPath), Is.EqualTo(latest));
+        }
+    }
+
+    [TestCase("before-manifest-publish")]
+    [TestCase("before-restore-external")]
+    [TestCase("after-restore-external")]
+    public async Task RestoreTarget_InterruptedWhileReplacingEvidence_RetryKeepsOnlyLatestContent(string interruption) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, string targetIndexPath, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        string rewrittenPath = Path.Combine(targetIndexPath, "source-app-session.json");
+        File.WriteAllBytes(rewrittenPath, "first rewrite"u8.ToArray());
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        byte[] latest = "second rewrite, longer than the first"u8.ToArray();
+        File.WriteAllBytes(rewrittenPath, latest);
+        File.Delete(Path.Combine(transactionPath, "history-rollback-completed"));
+        WindowsClaudeSessionHistoryStore interrupted = CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, _) => {
+                if (operation == interruption) {
+                    throw new IOException("Synthetic interruption while replacing the previous evidence.");
+                }
+            }
+        );
+
+        await Assert.CatchAsync<IOException>(() => interrupted.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        ));
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+
+        string[] evidence = Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "*.rollback-external");
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.Exists(rewrittenPath), Is.False);
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(evidence, Has.Length.EqualTo(1));
+            Assert.That(File.ReadAllBytes(evidence[0]), Is.EqualTo(latest));
+        }
+    }
+
+    [Test]
     public async Task CommitAsync_LeavesUnknownTransactionDataAndBackupsForSafeRetry() {
         using WindowsClaudeTestWorkspace workspace = new();
         IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
@@ -1987,6 +2632,676 @@ public sealed class WindowsClaudeSessionHistoryStoreTests {
         Assert.That(validation.SessionCount, Is.Zero);
     }
 
+    [Test]
+    public async Task RestoreTarget_PublishedOriginalRewrittenBeforeCompletion_RetryRestoresAndKeepsRewrittenContent() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, string targetIndexPath, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        // 原有檔案已從 staging 發布回 live，但復原完成的狀態尚未寫入 manifest 時中斷。
+        WindowsClaudeSessionHistoryStore interrupted = CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, path) => {
+                if (operation == "after-restore-publish"
+                    && string.Equals(Path.GetFileName(path), "target-app-session.json", StringComparison.OrdinalIgnoreCase)) {
+                    throw new IOException("Synthetic interruption after publishing the original file.");
+                }
+            }
+        );
+        await Assert.CatchAsync<IOException>(() => interrupted.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        ));
+        Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+        // 重試之前，Desktop 又改寫了已發布的原有檔案。
+        byte[] rewritten = "rewritten after the original was published"u8.ToArray();
+        File.WriteAllBytes(targetFilePath, rewritten);
+
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+
+        string[] evidence = Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "*.rollback-external");
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(Directory.GetFiles(targetIndexPath).Select(Path.GetFileName), Is.EquivalentTo(new[] { "target-app-session.json" }));
+            Assert.That(evidence, Has.Length.EqualTo(1));
+            Assert.That(File.ReadAllBytes(evidence[0]), Is.EqualTo(rewritten));
+        }
+
+        await CommitHistoryAsync(CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+        Assert.That(Directory.Exists(transactionPath), Is.False);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ApplyAndRestore_DesktopStartsBeforeNthRename_NoFurtherFileIsMoved(bool duringRestore) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        (string sourceIndexPath, string targetIndexPath, _, _) = CreateHistoryInputs(workspace);
+        CreateOverlappingSessionFiles(sourceIndexPath, targetIndexPath, 150);
+        HistoryTestProcessController processController = new();
+        int completedRenames = 0;
+        WindowsClaudeSessionHistoryStore store = CreateStore(
+            workspace.UserProfilePath,
+            processController,
+            (operation, _) => {
+                if (operation.StartsWith("after-apply-", StringComparison.Ordinal)
+                    || operation.StartsWith("after-restore-", StringComparison.Ordinal)) {
+                    completedRenames++;
+                }
+            }
+        );
+        await store.PrepareReplacementAsync(
+            workspace.Installation,
+            SourceAccount.ToString("D"),
+            SourceOrganization.ToString("D"),
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+        if (duringRestore) {
+            await store.ApplyReplacementAsync(
+                workspace.Installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId,
+                CancellationToken.None
+            );
+        }
+
+        completedRenames = 0;
+        int baseline = processController.StatusCallCount;
+        // Desktop 在第 50 次搬移前啟動；此後不得再有任何搬移。
+        processController.OnStatusRequest = call => {
+            if (call - baseline == 50) {
+                processController.Status = IClaudeDesktopProcessController.ProcessStatus.Running;
+            }
+        };
+
+        await Assert.CatchAsync<IOException>(() => duringRestore
+            ? store.RestoreTargetAsync(
+                workspace.Installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId,
+                CancellationToken.None
+            )
+            : store.ApplyReplacementAsync(
+                workspace.Installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId,
+                CancellationToken.None
+            ));
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(processController.StatusCallCount - baseline, Is.GreaterThanOrEqualTo(50));
+            Assert.That(completedRenames, Is.EqualTo(49));
+        }
+    }
+
+    [Test]
+    public async Task RestoreTarget_CreatedTargetDirectoryRemovedBeforeCompletionMarker_RetryCompletes() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        WindowsClaudeSessionHistoryStore store = CreateStore(workspace.UserProfilePath);
+        string sourceIndexPath = GetIndexPath(workspace.DataRootPath, SourceAccount, SourceOrganization);
+        string targetIndexPath = GetIndexPath(workspace.DataRootPath, TargetAccount, TargetOrganization);
+        Directory.CreateDirectory(sourceIndexPath);
+        File.Copy(Fixture("session-index-source.json"), Path.Combine(sourceIndexPath, "source-app-session.json"));
+        CreateTranscript(workspace.UserProfilePath, CliSessionId, "project-a");
+        await PrepareAndApply(store, installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        await store.RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        // 交易新建的目標目錄已移除，但完成標記尚未寫入時中斷。
+        string markerPath = Path.Combine(transactionPath, "history-rollback-completed");
+        File.Delete(markerPath);
+        Assert.That(Directory.Exists(targetIndexPath), Is.False);
+
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.Exists(markerPath), Is.True);
+            Assert.That(Directory.Exists(targetIndexPath), Is.False);
+            Assert.That(File.Exists(Path.Combine(sourceIndexPath, "source-app-session.json")), Is.True);
+        }
+
+        await CommitHistoryAsync(store, installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+        Assert.That(Directory.Exists(transactionPath), Is.False);
+    }
+
+    [TestCase("prefix")]
+    [TestCase("empty")]
+    [TestCase("zero-filled")]
+    public async Task RestoreTarget_RestoreStagingWrittenPartially_RetryDiscardsAndRebuildsIt(string damage) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, _, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        // staging 檔寫出後、快照記入 manifest 前中斷，再把 staging 檔改成寫到一半的樣子。
+        await Assert.CatchAsync<IOException>(() => CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, _) => {
+                if (operation == "before-manifest-publish") {
+                    throw new IOException("Synthetic interruption before the staging snapshots were recorded.");
+                }
+            }
+        ).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        ));
+        string stagingPath = Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "*.restore-*").Single();
+        byte[] complete = File.ReadAllBytes(stagingPath);
+        File.WriteAllBytes(stagingPath, damage switch {
+            "prefix" => complete[..(complete.Length / 2)],
+            "empty" => [],
+            _ => new byte[complete.Length]
+        });
+
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+
+        Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+        await CommitHistoryAsync(CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+        Assert.That(Directory.Exists(transactionPath), Is.False);
+    }
+
+    [TestCase("short-prefix")]
+    [TestCase("truncated")]
+    [TestCase("empty")]
+    [TestCase("zero-filled")]
+    public async Task RestoreTarget_PendingManifestWrittenPartially_RetryDiscardsItAndContinues(string damage) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, _, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        await Assert.CatchAsync<IOException>(() => CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, _) => {
+                if (operation == "before-manifest-publish") {
+                    throw new IOException("Synthetic interruption while publishing the manifest.");
+                }
+            }
+        ).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        ));
+        string pendingPath = Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "file-transaction.json.*.pending").Single();
+        byte[] complete = File.ReadAllBytes(pendingPath);
+        File.WriteAllBytes(pendingPath, damage switch {
+            "short-prefix" => complete[..10],
+            "truncated" => complete[..(complete.Length / 2)],
+            "empty" => [],
+            _ => new byte[complete.Length]
+        });
+
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(File.Exists(pendingPath), Is.False);
+        }
+
+        await CommitHistoryAsync(CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+        Assert.That(Directory.Exists(transactionPath), Is.False);
+    }
+
+    [Test]
+    public async Task CommitAsync_FirstManifestWrittenPartially_PreparationCleanupRemovesItAndKeepsTarget() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, _, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        // 準備階段第一次發布檔案交易 manifest 前中斷，留下尚未發布的 pending。
+        IClaudeSessionHistoryStore.PreparationResult preparation = await CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, _) => {
+                if (operation == "before-manifest-publish") {
+                    throw new IOException("Synthetic interruption while publishing the first manifest.");
+                }
+            }
+        ).PrepareReplacementAsync(
+            installation,
+            SourceAccount.ToString("D"),
+            SourceOrganization.ToString("D"),
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+        Assert.That(preparation.Status, Is.Not.EqualTo(IClaudeSessionHistoryStore.ValidationStatus.Valid));
+        string pendingPath = Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "file-transaction.json.*.pending").Single();
+        byte[] complete = File.ReadAllBytes(pendingPath);
+        File.WriteAllBytes(pendingPath, complete[..(complete.Length / 2)]);
+
+        await CommitHistoryAsync(
+            CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation
+        );
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(Directory.Exists(transactionPath), Is.False);
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+        }
+    }
+
+    [TestCase("zero-filled")]
+    [TestCase("backup-prefix")]
+    [TestCase("backup-copy")]
+    public async Task RestoreTarget_ForeignFileAtGuessableStagingName_IsPreservedAndNotTreatedAsResidue(string shape) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, _, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        // 舊式、可預測的 staging 檔名：其他程序建立的檔案不帶本交易的所有權標記。
+        string foreignPath = Path.Combine(transactionPath, "live-files", "000001.restore");
+        byte[] foreign = shape switch {
+            "zero-filled" => new byte[targetContent.Length],
+            "backup-prefix" => targetContent[..(targetContent.Length / 2)],
+            _ => targetContent.ToArray()
+        };
+        File.WriteAllBytes(foreignPath, foreign);
+
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        await Assert.CatchAsync<IOException>(() => CommitHistoryAsync(
+            CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation
+        ));
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(foreignPath), Is.EqualTo(foreign));
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(Directory.Exists(transactionPath), Is.True);
+        }
+    }
+
+    [TestCase("zero-filled")]
+    [TestCase("generic-json-start")]
+    [TestCase("not-json")]
+    public async Task RestoreTarget_ForeignFileAtLegacyPendingName_StopsAndIsPreserved(string shape) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        CreateHistoryInputs(workspace);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        string foreignPath = Path.Combine(transactionPath, "live-files", "file-transaction.json.pending");
+        byte[] foreign = shape switch {
+            "zero-filled" => new byte[256],
+            "generic-json-start" => "{\"SchemaVersion\":1,\"Transac"u8.ToArray(),
+            _ => "this is not a transaction manifest"u8.ToArray()
+        };
+        File.WriteAllBytes(foreignPath, foreign);
+
+        await Assert.CatchAsync<IOException>(() => CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        ));
+
+        Assert.That(File.ReadAllBytes(foreignPath), Is.EqualTo(foreign));
+    }
+
+    [Test]
+    public async Task CommitAsync_PublishedManifestWithPartialPending_PreparationCleanupRemovesItAndKeepsTarget() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, _, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        int publishes = 0;
+        // 準備階段最後一次（標記 Prepared）發布 manifest 前中斷：已發布的 manifest 與全部 payload 都有效，pending 是未發布的新狀態。
+        IClaudeSessionHistoryStore.PreparationResult preparation = await CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, _) => {
+                if (operation == "before-manifest-publish" && ++publishes == 4) {
+                    throw new IOException("Synthetic interruption while publishing the Prepared manifest.");
+                }
+            }
+        ).PrepareReplacementAsync(
+            installation,
+            SourceAccount.ToString("D"),
+            SourceOrganization.ToString("D"),
+            TargetAccount.ToString("D"),
+            TargetOrganization.ToString("D"),
+            TransactionId,
+            CancellationToken.None
+        );
+        Assert.That(preparation.Status, Is.Not.EqualTo(IClaudeSessionHistoryStore.ValidationStatus.Valid));
+        Assert.That(publishes, Is.EqualTo(4));
+        string liveFiles = Path.Combine(transactionPath, "live-files");
+        string pendingPath = Directory.GetFiles(liveFiles, "file-transaction.json.*.pending").Single();
+        byte[] complete = File.ReadAllBytes(pendingPath);
+        File.WriteAllBytes(pendingPath, complete[..(complete.Length / 2)]);
+        Assert.That(File.Exists(Path.Combine(liveFiles, "file-transaction.json")), Is.True);
+
+        await CommitHistoryAsync(
+            CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation
+        );
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(Directory.Exists(transactionPath), Is.False);
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+        }
+    }
+
+    [Test]
+    public async Task CommitAsync_ForeignFileAtLegacyPendingNameWithPublishedManifest_StopsAndIsPreserved() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        CreateHistoryInputs(workspace);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        string foreignPath = Path.Combine(transactionPath, "live-files", "file-transaction.json.pending");
+        byte[] foreign = new byte[128];
+        File.WriteAllBytes(foreignPath, foreign);
+
+        await Assert.CatchAsync<IOException>(() => CommitHistoryAsync(
+            CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation
+        ));
+
+        Assert.That(File.ReadAllBytes(foreignPath), Is.EqualTo(foreign));
+    }
+
+    [Test]
+    public async Task CommitAsync_RestoreVerifiedCleanupInterruptedAfterMarkerRemoval_RetryCompletesAndKeepsRewrittenTarget() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, _, string targetFilePath, _) = CreateHistoryInputs(workspace);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        // 還原完成後，切換前存在的 history 檔被合法改寫。
+        byte[] rewritten = "rewritten after rollback completed"u8.ToArray();
+        File.WriteAllBytes(targetFilePath, rewritten);
+        WindowsClaudeSessionHistoryStore interrupted = CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, path) => {
+                if (operation == "after-marker-delete"
+                    && string.Equals(Path.GetFileName(path), "history-rollback-completed", StringComparison.OrdinalIgnoreCase)) {
+                    throw new IOException("Synthetic interruption after the completion marker was removed.");
+                }
+            }
+        );
+        await Assert.CatchAsync<IOException>(() => CommitHistoryAsync(
+            interrupted, installation, ClaudeSessionHistoryCleanupIntent.RestoreVerified
+        ));
+        Assert.That(File.Exists(Path.Combine(transactionPath, "history-rollback-completed")), Is.False);
+
+        await CommitHistoryAsync(
+            CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.RestoreVerified
+        );
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(Directory.Exists(transactionPath), Is.False);
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(rewritten));
+        }
+    }
+
+    [TestCase("complete")]
+    [TestCase("partial")]
+    public async Task RestoreTarget_StagingRebuildInterrupted_RetryResumesAndKeepsBothContents(string rebuilt) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, _, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        await Assert.CatchAsync<IOException>(() => CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, path) => {
+                if (operation == "after-restore-publish"
+                    && string.Equals(Path.GetFileName(path), "target-app-session.json", StringComparison.OrdinalIgnoreCase)) {
+                    throw new IOException("Synthetic interruption after publishing the original file.");
+                }
+            }
+        ).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        ));
+        byte[] rewritten = "rewritten after the original was published"u8.ToArray();
+        File.WriteAllBytes(targetFilePath, rewritten);
+        // 重建 staging 後、新快照發布前再次中斷；manifest 仍保留舊的 Restore 快照。
+        await Assert.CatchAsync<IOException>(() => CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, _) => {
+                if (operation == "before-manifest-publish") {
+                    throw new IOException("Synthetic interruption before the rebuilt staging was recorded.");
+                }
+            }
+        ).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        ));
+        string stagingPath = Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "*.restore-*").Single();
+        if (rebuilt == "partial") {
+            byte[] complete = File.ReadAllBytes(stagingPath);
+            File.WriteAllBytes(stagingPath, complete[..(complete.Length / 2)]);
+        }
+
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+
+        string[] evidence = Directory.GetFiles(Path.Combine(transactionPath, "live-files"), "*.rollback-external");
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(evidence, Has.Length.EqualTo(1));
+            Assert.That(File.ReadAllBytes(evidence[0]), Is.EqualTo(rewritten));
+        }
+
+        await CommitHistoryAsync(CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation);
+        Assert.That(Directory.Exists(transactionPath), Is.False);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task RestoreTarget_LegacyRecordedStagingFromPreviousVersion_ResumesOnlyWhenMatchingRecordedSnapshot(
+        bool alteredAfterRecording
+    ) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, _, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        // 舊版（v0.4.0）已完整寫出 staging 並在 manifest 記錄快照，發布前中斷：此處以同一個時間點的狀態模擬。
+        await Assert.CatchAsync<IOException>(() => CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, path) => {
+                if (operation == "before-restore-publish"
+                    && string.Equals(Path.GetFileName(path), "target-app-session.json", StringComparison.OrdinalIgnoreCase)) {
+                    throw new IOException("Synthetic interruption before publishing the recorded staging.");
+                }
+            }
+        ).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        ));
+        string liveFiles = Path.Combine(transactionPath, "live-files");
+        string taggedStaging = Directory.GetFiles(liveFiles, "*.restore-*").Single();
+        // 舊式檔名沒有所有權標記；同一磁碟區內改名不改變檔案身分，快照仍相符。
+        string legacyStaging = Path.Combine(liveFiles, Path.GetFileName(taggedStaging).Split(".restore-")[0] + ".restore");
+        File.Move(taggedStaging, legacyStaging);
+        byte[] altered = "altered after the snapshot was recorded"u8.ToArray();
+        if (alteredAfterRecording) {
+            File.WriteAllBytes(legacyStaging, altered);
+        }
+
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+
+        if (alteredAfterRecording) {
+            // 與記錄快照不符的舊式檔案不屬於交易：不沿用也不刪除，清理因未知項目停止。
+            await Assert.CatchAsync<IOException>(() => CommitHistoryAsync(
+                CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation
+            ));
+            using (Assert.EnterMultipleScope()) {
+                Assert.That(File.ReadAllBytes(legacyStaging), Is.EqualTo(altered));
+                Assert.That(Directory.Exists(transactionPath), Is.True);
+            }
+        } else {
+            await CommitHistoryAsync(
+                CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation
+            );
+            Assert.That(Directory.Exists(transactionPath), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task RestoreTarget_LegacyRecordedStagingReplacedAfterSelection_KeepsReplacementAndRestoresFromBackup() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, _, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        string legacyStaging = await CreateLegacyRecordedStagingAsync(workspace, installation, transactionPath);
+        byte[] replacement = "replaced by another program after selection"u8.ToArray();
+        bool replaced = false;
+
+        await CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, path) => {
+                // 沿用判定通過後、還原使用前，舊式檔名被換成另一個檔案（新的檔案身分）。
+                if (!replaced && operation == "restore-staging-selected"
+                    && string.Equals(path, legacyStaging, StringComparison.OrdinalIgnoreCase)) {
+                    replaced = true;
+                    File.Delete(legacyStaging);
+                    File.WriteAllBytes(legacyStaging, replacement);
+                }
+            }
+        ).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        await Assert.CatchAsync<IOException>(() => CommitHistoryAsync(
+            CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation
+        ));
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(replaced, Is.True);
+            Assert.That(File.ReadAllBytes(legacyStaging), Is.EqualTo(replacement));
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(Directory.Exists(transactionPath), Is.True);
+        }
+    }
+
+    [Test]
+    public async Task Commit_LegacyRecordedStagingReplacedBeforeInventoryCapture_KeepsReplacementAndStops() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        CreateHistoryInputs(workspace);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        string legacyStaging = await CreateLegacyRecordedStagingAsync(workspace, installation, transactionPath);
+        byte[] replacement = "replaced by another program before inventory capture"u8.ToArray();
+        bool replaced = false;
+        // RestoreVerified 清理不要求 live 狀態，舊式 staging 仍在交易目錄時就會進入 inventory 擷取。
+        WindowsClaudeSessionHistoryStore store = CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, path) => {
+                if (!replaced && operation == "cleanup-capture"
+                    && string.Equals(path, legacyStaging, StringComparison.OrdinalIgnoreCase)) {
+                    replaced = true;
+                    File.Delete(legacyStaging);
+                    File.WriteAllBytes(legacyStaging, replacement);
+                }
+            }
+        );
+
+        await Assert.CatchAsync<IOException>(() => CommitHistoryAsync(
+            store, installation, ClaudeSessionHistoryCleanupIntent.RestoreVerified
+        ));
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(replaced, Is.True);
+            Assert.That(File.Exists(legacyStaging), Is.True);
+            Assert.That(File.Exists(legacyStaging) ? File.ReadAllBytes(legacyStaging) : [], Is.EqualTo(replacement));
+            Assert.That(Directory.Exists(transactionPath), Is.True);
+        }
+    }
+
+    [TestCase("oversized")]
+    [TestCase("length-mismatch")]
+    public async Task RestoreTarget_ForeignFileAtLegacyStagingNameWithTaggedStaging_RestoresLiveAndCleanupStops(string shape) {
+        using WindowsClaudeTestWorkspace workspace = new();
+        IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
+        (_, _, string targetFilePath, byte[] targetContent) = CreateHistoryInputs(workspace);
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        string transactionPath = GetTransactionPath(workspace.DataRootPath, TransactionId);
+        await InterruptBeforeTargetRestorePublishAsync(workspace, installation);
+        string liveFiles = Path.Combine(transactionPath, "live-files");
+        string taggedStaging = Directory.GetFiles(liveFiles, "*.restore-*").Single();
+        string foreignPath = Path.Combine(liveFiles, Path.GetFileName(taggedStaging).Split(".restore-")[0] + ".restore");
+        long foreignLength = shape == "oversized" ? 128L * 1024 * 1024 + 1 : new FileInfo(taggedStaging).Length + 7;
+        using (FileStream stream = new(foreignPath, FileMode.CreateNew, FileAccess.Write)) {
+            stream.SetLength(foreignLength);
+        }
+
+        await CreateStore(workspace.UserProfilePath).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        );
+        await Assert.CatchAsync<IOException>(() => CommitHistoryAsync(
+            CreateStore(workspace.UserProfilePath), installation, ClaudeSessionHistoryCleanupIntent.Preparation
+        ));
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(File.ReadAllBytes(targetFilePath), Is.EqualTo(targetContent));
+            Assert.That(new FileInfo(foreignPath).Length, Is.EqualTo(foreignLength));
+            Assert.That(Directory.Exists(transactionPath), Is.True);
+        }
+    }
+
+    // 模擬 v0.4.0 已完整寫出 staging、在 manifest 記錄快照、發布前中斷的狀態，回傳舊式 staging 路徑。
+    private static async Task<string> CreateLegacyRecordedStagingAsync(
+        WindowsClaudeTestWorkspace workspace,
+        IClaudeDesktopInstallationLocator.Installation installation,
+        string transactionPath
+    ) {
+        await PrepareAndApply(CreateStore(workspace.UserProfilePath), installation);
+        await InterruptBeforeTargetRestorePublishAsync(workspace, installation);
+        string liveFiles = Path.Combine(transactionPath, "live-files");
+        string taggedStaging = Directory.GetFiles(liveFiles, "*.restore-*").Single();
+        // 同一磁碟區內改名不改變檔案身分，快照仍與 manifest 記錄相符。
+        string legacyStaging = Path.Combine(liveFiles, Path.GetFileName(taggedStaging).Split(".restore-")[0] + ".restore");
+        File.Move(taggedStaging, legacyStaging);
+        return legacyStaging;
+    }
+
+    private static Task InterruptBeforeTargetRestorePublishAsync(
+        WindowsClaudeTestWorkspace workspace,
+        IClaudeDesktopInstallationLocator.Installation installation
+    ) {
+        return Assert.CatchAsync<IOException>(() => CreateStore(
+            workspace.UserProfilePath,
+            cleanupObserver: (operation, path) => {
+                if (operation == "before-restore-publish"
+                    && string.Equals(Path.GetFileName(path), "target-app-session.json", StringComparison.OrdinalIgnoreCase)) {
+                    throw new IOException("Synthetic interruption before publishing the recorded staging.");
+                }
+            }
+        ).RestoreTargetAsync(
+            installation, TargetAccount.ToString("D"), TargetOrganization.ToString("D"), TransactionId, CancellationToken.None
+        ));
+    }
+
+    // 一半的檔名在來源與目標重疊（取代），其餘各自獨立（新增與刪除）。
+    private static void CreateOverlappingSessionFiles(string sourceIndexPath, string targetIndexPath, int count) {
+        byte[] sourceContent = File.ReadAllBytes(Path.Combine(sourceIndexPath, "source-app-session.json"));
+        for (int i = 0; i < count; i++) {
+            string sourceName = $"local_{i:D8}-1111-4111-8111-111111111111.json";
+            File.WriteAllBytes(Path.Combine(sourceIndexPath, sourceName), sourceContent);
+            string targetName = i < count / 2 ? sourceName : $"local_{i:D8}-3333-4333-8333-333333333333.json";
+            File.WriteAllText(
+                Path.Combine(targetIndexPath, targetName),
+                $"{{\"cliSessionId\":\"55555555-5555-4555-8555-{i:D12}\"}}"
+            );
+        }
+    }
+
+    private static Dictionary<string, string> HashFiles(string directoryPath) {
+        return Directory.GetFiles(directoryPath).ToDictionary(
+            path => Path.GetFileName(path),
+            path => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))),
+            StringComparer.OrdinalIgnoreCase
+        );
+    }
+
     private static WindowsClaudeSessionHistoryStore CreateStore(
         string userProfilePath,
         HistoryTestProcessController? processController = null,
@@ -2077,6 +3392,31 @@ public sealed class WindowsClaudeSessionHistoryStoreTests {
     private static string Fixture(string fileName) {
         return Path.Combine(TestContext.CurrentContext.TestDirectory, "Claude", "Fixtures", fileName);
     }
+
+    // 已發佈 v0.4.0 的 file-transaction.json 欄位集合，不含 External。
+    private sealed record PublishedV040FileManifest(
+        int SchemaVersion,
+        Guid TransactionId,
+        JsonElement Binding,
+        JsonElement RootIdentity,
+        JsonElement DirectoryIdentity,
+        IReadOnlyList<PublishedV040FileEntry> Entries,
+        bool Prepared
+    );
+
+    private sealed record PublishedV040FileEntry(
+        string RelativePath,
+        JsonElement? ParentIdentity,
+        string AnchorPath,
+        JsonElement AnchorIdentity,
+        JsonElement? Before,
+        JsonElement? After,
+        string Name,
+        JsonElement? Backup,
+        JsonElement? Apply,
+        JsonElement? Restore,
+        int Intent
+    );
 
     private sealed class HistoryTestProcessController : IClaudeDesktopProcessController {
         private readonly Queue<IClaudeDesktopProcessController.ProcessStatus> statusSequence = new();

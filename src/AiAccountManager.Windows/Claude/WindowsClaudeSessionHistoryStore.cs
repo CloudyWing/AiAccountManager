@@ -194,7 +194,9 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         CancellationToken cancellationToken
     ) {
         if (cleanupIntent is not (
-            ClaudeSessionHistoryCleanupIntent.Preparation or ClaudeSessionHistoryCleanupIntent.Committed
+            ClaudeSessionHistoryCleanupIntent.Preparation
+            or ClaudeSessionHistoryCleanupIntent.Committed
+            or ClaudeSessionHistoryCleanupIntent.RestoreVerified
         )) {
             return Task.FromException(
                 new ArgumentOutOfRangeException(
@@ -494,10 +496,15 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
             return;
         }
 
+        if (IsRollbackCompleted(root, transactionPath, manifest)) {
+            return;
+        }
+
         EnsurePreparedManifest(manifest);
         WindowsClaudeHistoryCleanupFileSystem.DurableFileTransaction fileTransaction =
             CreateFileTransaction(installation, transactionId, transactionPath);
-        await fileTransaction.RestoreAsync(cancellationToken).ConfigureAwait(false);
+        // 目標帳號的 history 不要求逐位元組回到切換前內容；Desktop 以目標帳號執行期間改寫的 session 檔直接覆蓋回原始內容。
+        await fileTransaction.RestoreAsync(cancellationToken, replaceExternalLiveChanges: true).ConfigureAwait(false);
         string targetPath = GetIndexPath(root, targetAccount, targetOrganization);
         WindowsClaudeHistoryCleanupFileSystem.FileIdentity? targetDirectoryIdentity = fileTransaction.GetParentIdentity(targetPath);
         await RestoreTargetDirectoriesAsync(
@@ -601,7 +608,9 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         CancellationToken cancellationToken
     ) {
         if (cleanupIntent is not (
-            ClaudeSessionHistoryCleanupIntent.Preparation or ClaudeSessionHistoryCleanupIntent.Committed
+            ClaudeSessionHistoryCleanupIntent.Preparation
+            or ClaudeSessionHistoryCleanupIntent.Committed
+            or ClaudeSessionHistoryCleanupIntent.RestoreVerified
         )) {
             throw new ArgumentOutOfRangeException(
                 nameof(cleanupIntent),
@@ -653,21 +662,24 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         }
 
         bool isPreparation = cleanupIntent == ClaudeSessionHistoryCleanupIntent.Preparation;
-        if (isPreparation && !IsTargetRestored(targetPath, manifest)) {
+        // 還原完成標記存在代表目標已驗證回到原始狀態，其後 Claude Desktop 對目標的寫入屬正常使用者資料。
+        // RestoreVerified 的清理可能在標記已被移除後重試，標記不在時也不再要求目標回到原始內容。
+        bool verifyTargetState = isPreparation && !IsRollbackCompleted(root, transactionPath, manifest);
+        if (verifyTargetState && !IsTargetRestored(targetPath, manifest)) {
             throw new InvalidDataException("Claude history preparation cleanup requires the original target state.");
         }
 
-        Action? ensureTargetState = isPreparation ? () => {
+        Action? ensureTargetState = verifyTargetState ? () => {
             if (!IsTargetRestored(targetPath, manifest)) {
                 throw new InvalidDataException("Claude history target changed while transaction cleanup was in progress.");
             }
         } : null;
 
         CreateFileTransaction(installation, transactionId, transactionPath, ensureTargetState)
-            .Cleanup(cancellationToken, verifyLiveState: isPreparation);
+            .Cleanup(cancellationToken, verifyLiveState: verifyTargetState);
         ensureTargetState?.Invoke();
 
-        if (cleanupIntent == ClaudeSessionHistoryCleanupIntent.Preparation) {
+        if (cleanupIntent is ClaudeSessionHistoryCleanupIntent.Preparation or ClaudeSessionHistoryCleanupIntent.RestoreVerified) {
             if (manifest.SchemaVersion == 2 && manifest.PreparationState == PreparationState.Preparing) {
                 EnsurePreparationTransactionCanBeCleaned(
                     root,
@@ -932,11 +944,12 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         ensureTargetState?.Invoke();
         EnsureCleanupTreeContainsOnlyOwnedEntries(inventory);
 
+        // 逐項刪除只做局部檢查，整棵交易樹的完整檢查固定在開始、控制檔刪除前與 manifest 刪除前各一次，使成本與項目數成正比。
         foreach (CleanupItem item in inventory.RemainingEntries.Values
             .Where(item => item.Kind == CleanupItemKind.Payload)
             .OrderBy(item => item.RelativePath, StringComparer.OrdinalIgnoreCase)
             .ToArray()) {
-            DeleteCleanupFile(inventory, item, CleanupDeleteKind.Payload, ensureTargetState, cancellationToken);
+            DeleteCleanupFile(inventory, item, CleanupDeleteKind.Payload, cancellationToken);
         }
 
         foreach (CleanupItem item in inventory.RemainingEntries.Values
@@ -944,19 +957,23 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
             .OrderByDescending(item => item.RelativePath.Count(character => character == '/'))
             .ThenByDescending(item => item.RelativePath, StringComparer.OrdinalIgnoreCase)
             .ToArray()) {
-            DeleteCleanupDirectory(inventory, item, ensureTargetState, cancellationToken);
+            DeleteCleanupDirectory(inventory, item, cancellationToken);
         }
+
+        // 此時只應剩下控制檔；發現外來項目時在刪除 manifest 之前失敗，使證據留待重試。
+        ensureTargetState?.Invoke();
+        EnsureCleanupTreeContainsOnlyOwnedEntries(inventory);
 
         foreach (CleanupItem item in inventory.RemainingEntries.Values
             .Where(item => item.Kind == CleanupItemKind.Marker)
             .OrderBy(item => item.RelativePath, StringComparer.OrdinalIgnoreCase)
             .ToArray()) {
-            DeleteCleanupFile(inventory, item, CleanupDeleteKind.Marker, ensureTargetState, cancellationToken);
+            DeleteCleanupFile(inventory, item, CleanupDeleteKind.Marker, cancellationToken);
         }
 
         CleanupItem? cleanupMarker = inventory.Find(GetRelativeCleanupPath(transactionPath, cleanupStartedPath));
         if (cleanupMarker is not null) {
-            DeleteCleanupFile(inventory, cleanupMarker, CleanupDeleteKind.CleanupMarker, ensureTargetState, cancellationToken);
+            DeleteCleanupFile(inventory, cleanupMarker, CleanupDeleteKind.CleanupMarker, cancellationToken);
         }
 
         CleanupItem? manifestItem = inventory.Find(GetRelativeCleanupPath(transactionPath, manifestPath));
@@ -964,7 +981,9 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
             throw new IOException("Claude history transaction manifest disappeared before final cleanup.");
         }
 
-        DeleteCleanupFile(inventory, manifestItem, CleanupDeleteKind.Manifest, ensureTargetState, cancellationToken);
+        ensureTargetState?.Invoke();
+        EnsureCleanupTreeContainsOnlyOwnedEntries(inventory);
+        DeleteCleanupFile(inventory, manifestItem, CleanupDeleteKind.Manifest, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         DeleteEmptyTransactionDirectory(inventory, cancellationToken);
     }
@@ -1174,7 +1193,6 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         CleanupInventory inventory,
         CleanupItem item,
         CleanupDeleteKind deleteKind,
-        Action? ensureTargetState,
         CancellationToken cancellationToken
     ) {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1192,10 +1210,8 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
             CleanupDeleteKind.Manifest => "after-manifest-delete",
             _ => throw new ArgumentOutOfRangeException(nameof(deleteKind))
         };
-        ensureTargetState?.Invoke();
         ObserveCleanup(beforeEvent, item.Path);
-        ensureTargetState?.Invoke();
-        EnsureCleanupTreeContainsOnlyOwnedEntries(inventory);
+        EnsureCleanupItemLocation(inventory, item);
         if (item.Snapshot is null) {
             throw new InvalidDataException("Claude history transaction file inventory is incomplete.");
         }
@@ -1208,29 +1224,24 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         );
         inventory.Remove(item.RelativePath);
         ObserveCleanup(afterEvent, item.Path);
-        if (deleteKind != CleanupDeleteKind.Manifest) {
-            ensureTargetState?.Invoke();
-        }
-
-        EnsureCleanupTreeContainsOnlyOwnedEntries(inventory);
     }
 
     private void DeleteCleanupDirectory(
         CleanupInventory inventory,
         CleanupItem item,
-        Action? ensureTargetState,
         CancellationToken cancellationToken
     ) {
         cancellationToken.ThrowIfCancellationRequested();
-        ensureTargetState?.Invoke();
         ObserveCleanup("before-directory-delete", item.Path);
-        ensureTargetState?.Invoke();
-        EnsureCleanupTreeContainsOnlyOwnedEntries(inventory);
+        EnsureCleanupItemLocation(inventory, item);
+        // 子項目已先行刪除並自清單移除，目錄此時必須是空的；列舉只涵蓋這一個目錄。
+        if (Directory.EnumerateFileSystemEntries(item.Path).Any()) {
+            throw new InvalidDataException("Claude history transaction contains a new or unlisted entry during cleanup.");
+        }
+
         WindowsClaudeHistoryCleanupFileSystem.DeleteDirectoryIfEmpty(inventory.Root, item.Path, item.Identity);
         inventory.Remove(item.RelativePath);
         ObserveCleanup("after-directory-delete", item.Path);
-        ensureTargetState?.Invoke();
-        EnsureCleanupTreeContainsOnlyOwnedEntries(inventory);
     }
 
     private void DeleteEmptyTransactionDirectory(CleanupInventory inventory, CancellationToken cancellationToken) {
@@ -1246,17 +1257,51 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         EnsureCleanupTreeContainsOnlyOwnedEntries(inventory, allowMissingTransactionDirectory: true);
     }
 
-    private void EnsureCleanupTreeContainsOnlyOwnedEntries(
+    private static void EnsureCleanupItemLocation(CleanupInventory inventory, CleanupItem item) {
+        _ = EnsureCleanupTransactionDirectory(inventory, allowMissingTransactionDirectory: false);
+        string parentPath = Path.GetDirectoryName(item.Path)!;
+        string parentRelativePath = GetRelativeCleanupPath(inventory.TransactionPath, parentPath);
+        if (parentRelativePath == ".") {
+            return;
+        }
+
+        if (!inventory.TryGet(parentRelativePath, out CleanupItem? parent)
+            || parent is null
+            || parent.Kind != CleanupItemKind.Directory) {
+            throw new InvalidDataException("Claude history transaction entry parent is not a listed directory.");
+        }
+
+        FileAttributes parentAttributes;
+        try {
+            parentAttributes = File.GetAttributes(parentPath);
+        } catch (FileNotFoundException failure) {
+            throw new IOException("Claude history transaction directory disappeared during cleanup.", failure);
+        } catch (DirectoryNotFoundException failure) {
+            throw new IOException("Claude history transaction directory disappeared during cleanup.", failure);
+        }
+
+        if ((parentAttributes & FileAttributes.Directory) == 0
+            || (parentAttributes & FileAttributes.ReparsePoint) != 0) {
+            throw new InvalidDataException("Claude history transaction entry parent was replaced during cleanup.");
+        }
+
+        if (WindowsClaudeHistoryCleanupFileSystem.CaptureEntryIdentity(inventory.Root, parentPath, expectDirectory: true)
+            != parent.Identity) {
+            throw new InvalidDataException("Claude history transaction entry identity changed during cleanup.");
+        }
+    }
+
+    private static bool EnsureCleanupTransactionDirectory(
         CleanupInventory inventory,
-        bool allowMissingTransactionDirectory = false
+        bool allowMissingTransactionDirectory
     ) {
         FileAttributes transactionAttributes;
         try {
             transactionAttributes = File.GetAttributes(inventory.TransactionPath);
         } catch (FileNotFoundException) when (allowMissingTransactionDirectory) {
-            return;
+            return false;
         } catch (DirectoryNotFoundException) when (allowMissingTransactionDirectory) {
-            return;
+            return false;
         } catch (FileNotFoundException failure) {
             throw new IOException("Claude history transaction directory disappeared during cleanup.", failure);
         } catch (DirectoryNotFoundException failure) {
@@ -1275,6 +1320,17 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
             );
         if (actualTransactionIdentity != inventory.TransactionIdentity) {
             throw new InvalidDataException("Claude history transaction directory identity changed during cleanup.");
+        }
+
+        return true;
+    }
+
+    private static void EnsureCleanupTreeContainsOnlyOwnedEntries(
+        CleanupInventory inventory,
+        bool allowMissingTransactionDirectory = false
+    ) {
+        if (!EnsureCleanupTransactionDirectory(inventory, allowMissingTransactionDirectory)) {
+            return;
         }
 
         Stack<string> pendingDirectories = new();
@@ -1428,18 +1484,20 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
             );
             CleanupInventory markerInventory = new(root, transactionPath, transactionIdentity, entries);
             ObserveCleanup("inventory-captured", transactionPath);
+            EnsureCleanupTreeContainsOnlyOwnedEntries(markerInventory);
             DeleteCleanupFile(
                 markerInventory,
                 markerInventory.Find(relativePath)!,
                 CleanupDeleteKind.CleanupMarker,
-                null,
                 cancellationToken
             );
             DeleteEmptyTransactionDirectory(markerInventory, cancellationToken);
             return;
         }
 
-        if (cleanupIntent != ClaudeSessionHistoryCleanupIntent.Preparation) {
+        if (cleanupIntent is not (
+            ClaudeSessionHistoryCleanupIntent.Preparation or ClaudeSessionHistoryCleanupIntent.RestoreVerified
+        )) {
             throw new InvalidDataException(
                 "Claude committed history transaction is missing its manifest or contains only a preparation temporary file."
             );
@@ -1467,9 +1525,10 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
 
         CleanupInventory intentInventory = new(root, transactionPath, transactionIdentity, entries);
         ObserveCleanup("inventory-captured", transactionPath);
+        EnsureCleanupTreeContainsOnlyOwnedEntries(intentInventory);
         foreach (CleanupItem item in intentInventory.RemainingEntries.Values.ToArray()) {
             cancellationToken.ThrowIfCancellationRequested();
-            DeleteCleanupFile(intentInventory, item, CleanupDeleteKind.Marker, null, cancellationToken);
+            DeleteCleanupFile(intentInventory, item, CleanupDeleteKind.Marker, cancellationToken);
         }
 
         DeleteEmptyTransactionDirectory(intentInventory, cancellationToken);
@@ -2130,28 +2189,71 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
 
     private static string GetRollbackCompletedPath(string transactionPath) => Path.Combine(transactionPath, "history-rollback-completed");
 
+    private static bool IsRollbackCompleted(string root, string transactionPath, TransactionManifest manifest) {
+        string markerPath = GetRollbackCompletedPath(transactionPath);
+        if (!File.Exists(markerPath)) {
+            return false;
+        }
+
+        _ = CaptureAndValidateControlFile(root, markerPath, "history-rollback-completed", manifest.TransactionId, manifest.DataRoot);
+        return true;
+    }
+
+    // 只驗證交易涉及的檔案：切換前存在的檔案回到原內容，交易寫入的新檔已移除。
+    // Desktop 在交易外新增的檔案與子目錄不屬交易，保留且不影響判定。
     private static bool IsTargetRestored(string targetPath, TransactionManifest manifest) {
+        if (File.Exists(targetPath)) {
+            return false;
+        }
+
         if (!manifest.TargetExisted) {
+            if (Directory.Exists(targetPath)) {
+                return !HasTransactionOnlyFile(targetPath, manifest);
+            }
+
             string organizationDirectoryPath = Path.GetDirectoryName(targetPath)!;
             string accountDirectoryPath = Path.GetDirectoryName(organizationDirectoryPath)!;
-            return !Directory.Exists(targetPath)
-                && !File.Exists(targetPath)
-                && Directory.Exists(accountDirectoryPath) == manifest.AccountDirectoryExisted
+            return Directory.Exists(accountDirectoryPath) == manifest.AccountDirectoryExisted
                 && Directory.Exists(organizationDirectoryPath) == manifest.OrganizationDirectoryExisted;
         }
 
         return Directory.Exists(targetPath)
-            && InventoriesEqual(manifest.TargetFiles, CaptureDirectoryInventory(targetPath, MaximumTargetBackupBytes, true));
+            && !HasTransactionOnlyFile(targetPath, manifest)
+            && AreTargetFilesUnchanged(targetPath, manifest);
     }
 
-    private static bool IsTargetCommitted(string targetPath, TransactionManifest manifest) {
-        string organizationDirectoryPath = Path.GetDirectoryName(targetPath)!;
-        string accountDirectoryPath = Path.GetDirectoryName(organizationDirectoryPath)!;
-        return Directory.Exists(accountDirectoryPath)
-            && Directory.Exists(organizationDirectoryPath)
-            && Directory.Exists(targetPath)
-            && !File.Exists(targetPath)
-            && InventoriesEqual(manifest.SourceFiles, CaptureDirectoryInventory(targetPath, MaximumSourceIndexBytes, true));
+    private static bool AreTargetFilesUnchanged(string targetPath, TransactionManifest manifest) {
+        ClaudeWindowsPathSafety.EnsureNoReparsePoints(targetPath, targetPath);
+        foreach (FileFingerprint expected in manifest.TargetFiles) {
+            string path = ClaudeWindowsPathSafety.ResolveContainedPath(targetPath, expected.RelativePath);
+            ClaudeWindowsPathSafety.EnsureNoReparsePoints(targetPath, path);
+            if (!File.Exists(path)) {
+                return false;
+            }
+
+            FileFingerprint actual = HashFile(path, expected.RelativePath);
+            if (actual.Length != expected.Length
+                || !string.Equals(actual.Sha256, expected.Sha256, StringComparison.OrdinalIgnoreCase)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // 來源帶進目標、切換前並不存在的檔案；還原後這些路徑必須是空的。
+    private static bool HasTransactionOnlyFile(string targetPath, TransactionManifest manifest) {
+        HashSet<string> targetNames = manifest.TargetFiles
+            .Select(file => file.RelativePath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (FileFingerprint file in manifest.SourceFiles.Where(file => !targetNames.Contains(file.RelativePath))) {
+            string path = ClaudeWindowsPathSafety.ResolveContainedPath(targetPath, file.RelativePath);
+            if (File.Exists(path) || Directory.Exists(path)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task RestoreTargetDirectoriesAsync(
@@ -2168,6 +2270,15 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         ClaudeWindowsPathSafety.EnsureContained(sessionsRoot, accountDirectoryPath);
         if (!manifest.TargetExisted && Directory.Exists(targetPath)) {
             ClaudeWindowsPathSafety.EnsureNoReparsePoints(root, targetPath);
+            if (HasTransactionOnlyFile(targetPath, manifest)) {
+                throw new IOException("Claude target directory changed before rollback removed it.");
+            }
+
+            // 目錄內若有 Desktop 在交易外新增的項目，保留目錄與這些項目；上層目錄隨之因非空而保留。
+            if (Directory.EnumerateFileSystemEntries(targetPath).Any()) {
+                return;
+            }
+
             if (targetDirectoryIdentity is null
                 || WindowsClaudeHistoryCleanupFileSystem.CaptureEntryIdentity(root, targetPath, expectDirectory: true)
                     != targetDirectoryIdentity

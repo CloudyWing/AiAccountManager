@@ -413,7 +413,7 @@ public sealed class ClaudeDesktopSwitchServiceTests {
         Assert.That(fixture.HistoryStore.Operations, Does.Contain("restore-history"));
         Assert.That(
             fixture.HistoryStore.CommitIntents,
-            Is.EqualTo(new[] { ClaudeSessionHistoryCleanupIntent.Preparation })
+            Is.EqualTo(new[] { ClaudeSessionHistoryCleanupIntent.RestoreVerified })
         );
     }
 
@@ -919,6 +919,370 @@ public sealed class ClaudeDesktopSwitchServiceTests {
             Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
         } else {
             Assert.That(result.Transaction!.FailureCode, Is.EqualTo("rollback:source_profile_revision_changed"));
+        }
+    }
+
+    [Test]
+    public async Task SwitchAsync_TargetIdentityFailsAndRestoreFails_KeepsSwitchFailureCodeAcrossRetries() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.OAuth.SetProfileSequence(
+            "token-b",
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            ClaudeTestData.VerifiedProfile("account-other", "org-other")
+        );
+        fixture.ProfileStore.ThrowOnRestoreTransaction = true;
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult first = await fixture.Switches
+            .SwitchAsync(preview, CancellationToken.None);
+        ClaudeDesktopSwitchService.SwitchResult second = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(first.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
+            Assert.That(first.Transaction!.RecoveryFromStage, Is.EqualTo(ClaudeSwitchTransaction.Stage.TargetLaunched));
+            Assert.That(first.Transaction.FailureCode, Is.EqualTo("rollback:IOException"));
+            Assert.That(first.Transaction.SwitchFailureCode, Is.EqualTo("target_identity_unverified"));
+            Assert.That(second.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
+            Assert.That(second.Transaction!.FailureCode, Is.EqualTo("rollback:IOException"));
+            Assert.That(second.Transaction.SwitchFailureCode, Is.EqualTo("target_identity_unverified"));
+            Assert.That(fixture.Repository.Transaction!.SwitchFailureCode, Is.EqualTo("target_identity_unverified"));
+            Assert.That(fixture.ProfileStore.ReplaceExternalLiveChangesRequests, Is.All.True);
+            Assert.That(fixture.ProfileStore.ReplaceExternalLiveChangesRequests, Has.Count.EqualTo(2));
+        }
+
+        fixture.ProfileStore.ThrowOnRestoreTransaction = false;
+        ClaudeDesktopSwitchService.SwitchResult third = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        Assert.That(third.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+        Assert.That(third.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified"));
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_LiveIdentityAlreadySource_KeepsConfigAndRestoresOnlyCookies() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        ClaudeSwitchTransaction pending = CreatePendingRecoveryTransaction(fixture) with {
+            RecoveryFromStage = ClaudeSwitchTransaction.Stage.TargetLaunched
+        };
+        fixture.Repository.Transaction = pending;
+        fixture.ProfileStore.SeedTransaction(pending.TransactionId, fixture.SnapshotA, fixture.SnapshotB);
+        // 使用者手動登入回來源帳號後，live config 是較新的來源 token，不可被切換開始時的備份覆蓋；
+        // Cookie 仍是目標帳號的內容，必須還原為切換前的來源備份。
+        ClaudeAccountProfile.DesktopSnapshot refreshedSource = ClaudeTestData.CreateSnapshot("account-a", "token-a-refreshed") with {
+            Cookies = [90, 91], CookieJournal = [92], CookieWriteAheadLog = [93], CookieSharedMemory = [94]
+        };
+        fixture.ProfileStore.CurrentSnapshot = refreshedSource;
+        fixture.ProfileStore.CurrentCandidates = [new("token-a-refreshed", "oauth:tokenCacheV2")];
+        fixture.OAuth.ProfileResults["token-a-refreshed"] = ClaudeTestData.VerifiedProfile("account-a", "org-a");
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        ClaudeAccountProfile.DesktopSnapshot live = fixture.ProfileStore.CurrentSnapshot!;
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(fixture.ProfileStore.Operations, Does.Not.Contain("restore-transaction"));
+            Assert.That(fixture.ProfileStore.Operations, Does.Contain("restore-transaction-cookies"));
+            Assert.That(fixture.ProfileStore.Operations, Does.Contain("commit-transaction"));
+            Assert.That(live.TokenCacheJson, Is.EqualTo(refreshedSource.TokenCacheJson));
+            Assert.That(live.LastKnownAccountUuid, Is.EqualTo(refreshedSource.LastKnownAccountUuid));
+            Assert.That(live.Cookies, Is.EqualTo(fixture.SnapshotA.Cookies));
+            Assert.That(live.CookieJournal, Is.EqualTo(fixture.SnapshotA.CookieJournal));
+            Assert.That(live.CookieWriteAheadLog, Is.EqualTo(fixture.SnapshotA.CookieWriteAheadLog));
+            Assert.That(live.CookieSharedMemory, Is.EqualTo(fixture.SnapshotA.CookieSharedMemory));
+        }
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_LiveIdentityAlreadySource_DesktopCannotStop_DoesNotRestoreCookies() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        ClaudeSwitchTransaction pending = CreatePendingRecoveryTransaction(fixture) with {
+            RecoveryFromStage = ClaudeSwitchTransaction.Stage.TargetLaunched
+        };
+        fixture.Repository.Transaction = pending;
+        fixture.ProfileStore.SeedTransaction(pending.TransactionId, fixture.SnapshotA, fixture.SnapshotB);
+        ClaudeAccountProfile.DesktopSnapshot refreshedSource = ClaudeTestData.CreateSnapshot("account-a", "token-a-refreshed");
+        fixture.ProfileStore.CurrentSnapshot = refreshedSource;
+        fixture.ProfileStore.CurrentCandidates = [new("token-a-refreshed", "oauth:tokenCacheV2")];
+        fixture.OAuth.ProfileResults["token-a-refreshed"] = ClaudeTestData.VerifiedProfile("account-a", "org-a");
+        // 復原開始時 Desktop 已結束，寫入 auth 前的重查卻無法確認 Desktop 狀態。
+        fixture.Process.SetStatusSequence(
+            IClaudeDesktopProcessController.ProcessStatus.NotRunning,
+            IClaudeDesktopProcessController.ProcessStatus.NotRunning,
+            IClaudeDesktopProcessController.ProcessStatus.Unknown
+        );
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
+            Assert.That(result.Transaction!.FailureCode, Is.EqualTo("rollback:rollback_process_not_stopped_before_auth_restore"));
+            Assert.That(fixture.ProfileStore.Operations, Does.Not.Contain("restore-transaction-cookies"));
+            Assert.That(fixture.ProfileStore.Operations, Does.Not.Contain("restore-transaction"));
+            Assert.That(fixture.ProfileStore.CurrentSnapshot, Is.SameAs(refreshedSource));
+        }
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_LiveIdentityAlreadySource_CookieRestoreFails_RetryRestoresOnlyCookies() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        ClaudeSwitchTransaction pending = CreatePendingRecoveryTransaction(fixture) with {
+            RecoveryFromStage = ClaudeSwitchTransaction.Stage.TargetLaunched
+        };
+        fixture.Repository.Transaction = pending;
+        fixture.ProfileStore.SeedTransaction(pending.TransactionId, fixture.SnapshotA, fixture.SnapshotB);
+        ClaudeAccountProfile.DesktopSnapshot refreshedSource = ClaudeTestData.CreateSnapshot("account-a", "token-a-refreshed") with {
+            Cookies = [90, 91]
+        };
+        fixture.ProfileStore.CurrentSnapshot = refreshedSource;
+        fixture.ProfileStore.CurrentCandidates = [new("token-a-refreshed", "oauth:tokenCacheV2")];
+        fixture.OAuth.ProfileResults["token-a-refreshed"] = ClaudeTestData.VerifiedProfile("account-a", "org-a");
+        fixture.ProfileStore.ThrowOnRestoreTransaction = true;
+
+        ClaudeDesktopSwitchService.SwitchResult first = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+        fixture.ProfileStore.ThrowOnRestoreTransaction = false;
+        ClaudeDesktopSwitchService.SwitchResult second = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(first.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
+            Assert.That(second.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(fixture.ProfileStore.Operations, Does.Not.Contain("restore-transaction"));
+            Assert.That(fixture.ProfileStore.Operations.Count(operation => operation == "restore-transaction-cookies"), Is.EqualTo(2));
+            Assert.That(fixture.ProfileStore.CurrentSnapshot!.TokenCacheJson, Is.EqualTo(refreshedSource.TokenCacheJson));
+            Assert.That(fixture.ProfileStore.CurrentSnapshot.Cookies, Is.EqualTo(fixture.SnapshotA.Cookies));
+            Assert.That(second.Transaction!.AuthRestoreCookiesOnly, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_LiveIdentityAlreadySource_RecordsCookiesOnlyScopeBeforeRestoring() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        SeedAlreadySourceRecovery(fixture);
+        fixture.ProfileStore.ThrowOnRestoreTransaction = true;
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
+            Assert.That(fixture.Repository.Transaction!.AuthRestoreCookiesOnly, Is.True);
+        }
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_CookiesOnlyRecorded_IdentityUnverified_KeepsCookiesOnly() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        ClaudeAccountProfile.DesktopSnapshot refreshedSource = SeedAlreadySourceRecovery(fixture);
+        fixture.ProfileStore.ThrowOnRestoreTransaction = true;
+        await fixture.Switches.RecoverPendingSwitchAsync(CancellationToken.None);
+        // 重試時線上身分查詢暫時失敗，無法證明目前身分；config 仍是已確認過的來源內容，不可被整批覆蓋。
+        fixture.ProfileStore.ThrowOnRestoreTransaction = false;
+        fixture.OAuth.ProfileResults["token-a-refreshed"] =
+            new IClaudeOAuthClient.ProfileResult(IClaudeOAuthClient.Outcome.Error, null, null, null, null, "synthetic_timeout");
+
+        await fixture.Switches.RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(fixture.ProfileStore.Operations, Does.Not.Contain("restore-transaction"));
+            Assert.That(fixture.ProfileStore.Operations.Count(operation => operation == "restore-transaction-cookies"), Is.EqualTo(2));
+            Assert.That(fixture.ProfileStore.CurrentSnapshot!.TokenCacheJson, Is.EqualTo(refreshedSource.TokenCacheJson));
+            Assert.That(fixture.Repository.Transaction!.AuthRestoreCookiesOnly, Is.True);
+        }
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_CookiesOnlyRecorded_IdentityOtherAccount_RestoresAllAndClearsScope() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        SeedAlreadySourceRecovery(fixture);
+        fixture.ProfileStore.ThrowOnRestoreTransaction = true;
+        await fixture.Switches.RecoverPendingSwitchAsync(CancellationToken.None);
+        // 重試前使用者登入了其他帳號：身分已驗證但不是來源，必須整批還原。整批還原再失敗時，範圍記錄須已清除。
+        fixture.ProfileStore.CurrentSnapshot = ClaudeTestData.CreateSnapshot("account-other", "token-other");
+        fixture.ProfileStore.CurrentCandidates = [new("token-other", "oauth:tokenCacheV2")];
+        fixture.OAuth.ProfileResults["token-other"] = ClaudeTestData.VerifiedProfile("account-other", "org-other");
+
+        await fixture.Switches.RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(fixture.ProfileStore.Operations.Count(operation => operation == "restore-transaction-cookies"), Is.EqualTo(1));
+            Assert.That(fixture.ProfileStore.Operations, Does.Contain("restore-transaction"));
+            Assert.That(fixture.ProfileStore.ReplaceExternalLiveChangesRequests, Is.EqualTo(new[] { true }));
+            Assert.That(fixture.Repository.Transaction!.AuthRestoreCookiesOnly, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_LiveIdentityChangesWhileClosingDesktop_RestoresAllUsingIdentityAfterGuard() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        SeedAlreadySourceRecovery(fixture);
+        // 復原開始時 Desktop 已結束，寫入前的重查發現它又在執行；正常關閉的期間 config 被更新成其他帳號。
+        fixture.Process.SetStatusSequence(
+            IClaudeDesktopProcessController.ProcessStatus.NotRunning,
+            IClaudeDesktopProcessController.ProcessStatus.NotRunning,
+            IClaudeDesktopProcessController.ProcessStatus.Running
+        );
+        fixture.Process.OnClose = () => {
+            fixture.ProfileStore.CurrentSnapshot = ClaudeTestData.CreateSnapshot("account-other", "token-other");
+            fixture.ProfileStore.CurrentCandidates = [new("token-other", "oauth:tokenCacheV2")];
+        };
+        fixture.OAuth.ProfileResults["token-other"] = ClaudeTestData.VerifiedProfile("account-other", "org-other");
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(fixture.ProfileStore.Operations, Does.Not.Contain("restore-transaction-cookies"));
+            Assert.That(fixture.ProfileStore.Operations, Does.Contain("restore-transaction"));
+            Assert.That(fixture.ProfileStore.CurrentSnapshot!.LastKnownAccountUuid, Is.EqualTo("account-a"));
+        }
+    }
+
+    private static ClaudeAccountProfile.DesktopSnapshot SeedAlreadySourceRecovery(SwitchFixture fixture) {
+        ClaudeSwitchTransaction pending = CreatePendingRecoveryTransaction(fixture) with {
+            RecoveryFromStage = ClaudeSwitchTransaction.Stage.TargetLaunched
+        };
+        fixture.Repository.Transaction = pending;
+        fixture.ProfileStore.SeedTransaction(pending.TransactionId, fixture.SnapshotA, fixture.SnapshotB);
+        ClaudeAccountProfile.DesktopSnapshot refreshedSource = ClaudeTestData.CreateSnapshot("account-a", "token-a-refreshed") with {
+            Cookies = [90, 91]
+        };
+        fixture.ProfileStore.CurrentSnapshot = refreshedSource;
+        fixture.ProfileStore.CurrentCandidates = [new("token-a-refreshed", "oauth:tokenCacheV2")];
+        fixture.OAuth.ProfileResults["token-a-refreshed"] = ClaudeTestData.VerifiedProfile("account-a", "org-a");
+        return refreshedSource;
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_LiveIdentityUnreadable_OverwritesAuthWithExternalReplacement() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        ClaudeSwitchTransaction pending = CreatePendingRecoveryTransaction(fixture) with {
+            RecoveryFromStage = ClaudeSwitchTransaction.Stage.TargetLaunched
+        };
+        fixture.Repository.Transaction = pending;
+        fixture.ProfileStore.SeedTransaction(pending.TransactionId, fixture.SnapshotA, fixture.SnapshotB);
+        fixture.ProfileStore.CurrentSnapshot = fixture.SnapshotB;
+        fixture.ProfileStore.CurrentCandidates = [new("token-b", "oauth:tokenCacheV2")];
+        // 第一次讀取（還原前的身分預檢）失敗，其後讀取恢復正常；預檢失敗須走覆蓋路徑。
+        fixture.OAuth.SetProfileSequence(
+            "token-b",
+            new IClaudeOAuthClient.ProfileResult(IClaudeOAuthClient.Outcome.Error, null, null, null, null, "synthetic_timeout")
+        );
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(fixture.ProfileStore.ReplaceExternalLiveChangesRequests, Is.EqualTo(new[] { true }));
+            Assert.That(fixture.ProfileStore.CurrentSnapshot!.LastKnownAccountUuid, Is.EqualTo("account-a"));
+            Assert.That(result.Transaction!.AuthRestoreCookiesOnly, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_ApplyMayBePartial_RestoresEvenWhenIdentityLooksLikeSource() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        ClaudeSwitchTransaction pending = CreatePendingRecoveryTransaction(fixture) with {
+            RecoveryFromStage = ClaudeSwitchTransaction.Stage.TargetAuthApplyStarted
+        };
+        fixture.Repository.Transaction = pending;
+        fixture.ProfileStore.SeedTransaction(pending.TransactionId, fixture.SnapshotA, fixture.SnapshotB);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+        Assert.That(fixture.ProfileStore.ReplaceExternalLiveChangesRequests, Is.EqualTo(new[] { true }));
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_CleanupDoneButRolledBackNotSaved_RetryFinishesWithoutRestoringAgain() {
+        SwitchFixture fixture = CreateFixture(includeHistory: true);
+        fixture.HistoryStore!.RequireRollbackEvidence = true;
+        fixture.HistoryStore.ThrowOnApplyAfterWrite = true;
+        fixture.Repository.ThrowOnRolledBackTransactionSave = true;
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        // 復原與清理都完成，寫入 RolledBack 時失敗：交易目錄已不存在。
+        ClaudeDesktopSwitchService.SwitchResult first = await fixture.Switches
+            .SwitchAsync(preview, CancellationToken.None);
+        int launchCountAfterFirst = fixture.Process.LaunchCallCount;
+        fixture.Repository.ThrowOnRolledBackTransactionSave = false;
+        ClaudeDesktopSwitchService.SwitchResult second = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(first.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
+            Assert.That(first.Transaction!.RestoreVerified, Is.True);
+            Assert.That(second.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(second.Transaction!.CurrentStage, Is.EqualTo(ClaudeSwitchTransaction.Stage.RolledBack));
+            Assert.That(second.Transaction.RestoreVerified, Is.False);
+            Assert.That(fixture.HistoryStore.Operations.Count(operation => operation == "restore-history"), Is.EqualTo(1));
+            // 重試仍會重新啟動 Desktop 並驗證目前身分，結束時 Desktop 在執行中。
+            Assert.That(fixture.Process.LaunchCallCount, Is.EqualTo(launchCountAfterFirst + 1));
+            Assert.That(fixture.Process.Status, Is.EqualTo(IClaudeDesktopProcessController.ProcessStatus.Running));
+            Assert.That(fixture.ProfileStore.CurrentSnapshot!.LastKnownAccountUuid, Is.EqualTo("account-a"));
+        }
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_RestoreVerifiedButCurrentIdentityNotSource_StaysRecoveryRequired() {
+        SwitchFixture fixture = CreateFixture(includeHistory: true);
+        fixture.HistoryStore!.RequireRollbackEvidence = true;
+        fixture.HistoryStore.ThrowOnApplyAfterWrite = true;
+        fixture.Repository.ThrowOnRolledBackTransactionSave = true;
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+        await fixture.Switches.SwitchAsync(preview, CancellationToken.None);
+        fixture.Repository.ThrowOnRolledBackTransactionSave = false;
+        // 首次復原驗證後，使用者在待復原期間登入了其他帳號。
+        fixture.OAuth.ProfileResults["token-a"] = ClaudeTestData.VerifiedProfile("account-other", "org-other");
+
+        ClaudeDesktopSwitchService.SwitchResult second = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(second.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
+            Assert.That(second.Transaction!.CurrentStage, Is.EqualTo(ClaudeSwitchTransaction.Stage.RecoveryRequired));
+            Assert.That(second.Transaction.FailureCode, Is.EqualTo("rollback:source_restore_unverified"));
+            Assert.That(second.Transaction.RestoreVerified, Is.True);
+        }
+
+        // 身分回到來源帳號後可再次重試並結案。
+        fixture.OAuth.ProfileResults["token-a"] = ClaudeTestData.VerifiedProfile("account-a", "org-a");
+        ClaudeDesktopSwitchService.SwitchResult third = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        Assert.That(third.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+        Assert.That(third.Transaction!.RestoreVerified, Is.False);
+    }
+
+    [Test]
+    public async Task RecoverPendingSwitchAsync_HistoryEvidenceMissingWithoutVerifiedRestore_StaysRecoveryRequired() {
+        SwitchFixture fixture = CreateFixture(includeHistory: true);
+        fixture.HistoryStore!.RequireRollbackEvidence = true;
+        ClaudeSwitchTransaction pending = CreatePendingRecoveryTransaction(fixture) with {
+            RecoveryFromStage = ClaudeSwitchTransaction.Stage.HistoryApplyStarted
+        };
+        fixture.Repository.Transaction = pending;
+        fixture.ProfileStore.SeedTransaction(pending.TransactionId, fixture.SnapshotA, fixture.SnapshotB);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
+            Assert.That(result.Transaction!.CurrentStage, Is.EqualTo(ClaudeSwitchTransaction.Stage.RecoveryRequired));
+            Assert.That(result.Transaction.FailureCode, Is.EqualTo("rollback:IOException"));
+            Assert.That(result.Transaction.RestoreVerified, Is.False);
         }
     }
 
