@@ -32,7 +32,7 @@
 
     <MudPaper Elevation="0" Outlined="true" Class="content-card">
         <MudText Typo="Typo.h6">額度刷新</MudText>
-        <MudText Typo="Typo.body2" Class="mud-text-secondary">設定 Claude 與 Codex 額度的定期刷新間隔。</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">設定 Claude、Codex 與 Antigravity 額度的定期刷新間隔。</MudText>
         <MudSelect T="TimeSpan?" Label="刷新間隔" Value="selectedInterval" ValueChanged="SaveRefreshIntervalAsync" Disabled="isSaving || SettingsState.Settings is null">
             <MudSelectItem T="TimeSpan?" Value="@(TimeSpan.FromMinutes(1))">1 分鐘</MudSelectItem>
             <MudSelectItem T="TimeSpan?" Value="@(TimeSpan.FromMinutes(5))">5 分鐘</MudSelectItem>

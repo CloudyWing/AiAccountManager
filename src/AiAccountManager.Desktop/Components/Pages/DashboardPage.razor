@@ -4,6 +4,8 @@
 @inject IDashboardOverviewReader OverviewReader
 @inject ClaudeQuotaService ClaudeQuotas
 @inject CodexQuotaService CodexQuotas
+@inject AgyQuotaService AgyQuotas
+@using CloudyWing.AiAccountManager.Application.Agy
 @using CloudyWing.AiAccountManager.Application.Recommendations
 
 <PageTitle>儀表板</PageTitle>
@@ -12,14 +14,14 @@
     <div class="dashboard-heading">
         <MudText Typo="Typo.h4">儀表板</MudText>
         <MudText Typo="Typo.body2" Class="mud-text-secondary">
-            Claude 與 Codex 的目前身分、剩餘額度與異常分別呈現。
+            Claude、Codex 與 Antigravity 的目前身分、剩餘額度與異常分別呈現。
         </MudText>
     </div>
 
     @if (isLoading) {
         <div class="dashboard-loading-summary" role="status" aria-live="polite">
             <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
-            <MudText Typo="Typo.body2">正在分別讀取 Claude 與 Codex 額度。</MudText>
+            <MudText Typo="Typo.body2">正在分別讀取 Claude、Codex 與 Antigravity 額度。</MudText>
         </div>
     }
 
@@ -36,19 +38,23 @@
                                 <AccountAvatar DisplayName="@ProviderTitle(provider.Kind)" Provider="@ProviderKey(provider.Kind)" IconOnly="true" />
                                 <MudText Typo="Typo.h5">@ProviderTitle(provider.Kind)</MudText>
                             </div>
-                            <MudText Typo="Typo.body2" Class="mud-text-secondary">
-                                身分：@(string.IsNullOrWhiteSpace(provider.MaskedIdentity) ? "未知" : provider.MaskedIdentity)
-                            </MudText>
+                            @if (provider.Kind != DashboardOverviewSnapshot.ProviderKind.Agy) {
+                                <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                                    身分：@(string.IsNullOrWhiteSpace(provider.MaskedIdentity) ? "未知" : provider.MaskedIdentity)
+                                </MudText>
+                            }
                         </div>
                         <div class="dashboard-status-chips">
                             @if (!string.IsNullOrWhiteSpace(provider.PlanLabel)) {
                                 <MudChip T="string" Color="Color.Default" Variant="Variant.Outlined">@provider.PlanLabel</MudChip>
                             }
-                            <MudChip T="string"
-                                     Color="@IdentityColor(provider.IdentityStatus)"
-                                     Variant="Variant.Outlined">
-                                @IdentityStatusText(provider.IdentityStatus)
-                            </MudChip>
+                            @if (provider.Kind != DashboardOverviewSnapshot.ProviderKind.Agy) {
+                                <MudChip T="string"
+                                         Color="@IdentityColor(provider.IdentityStatus)"
+                                         Variant="Variant.Outlined">
+                                    @IdentityStatusText(provider.IdentityStatus)
+                                </MudChip>
+                            }
                             <MudChip T="string"
                                      Color="@QuotaColor(provider.QuotaStatus)"
                                      Variant="Variant.Outlined">
@@ -98,14 +104,14 @@
                                     </div>
 
                                     <MudText Typo="Typo.caption" Class="mud-text-secondary">
-                                        重設時間：@FormatTimestamp(window.ResetsAtUtc)
+                                        @(window.IsFull ? "額度充足" : $"重設時間：{FormatTimestamp(window.ResetsAtUtc)}")
                                     </MudText>
                                 </section>
                             }
                         </div>
                     } else {
                         <MudText Typo="Typo.body2" Class="mud-text-secondary">
-                            尚無可用額度。前往 @ProviderTitle(provider.Kind) 管理頁查看帳號與額度狀態。
+                            @NoQuotaText(provider.Kind)
                         </MudText>
                     }
 
@@ -124,21 +130,23 @@
                     </div>
 
                     <MudButton Href="@ManagementHref(provider.Kind)" Variant="Variant.Filled" Color="Color.Primary">
-                        前往 @ProviderTitle(provider.Kind) 管理頁
+                        @ManagementButtonText(provider.Kind)
                     </MudButton>
 
                     <details class="dashboard-diagnostics">
                         <summary>診斷明細</summary>
                         <div class="dashboard-diagnostics-scroll">
                             <dl class="dashboard-diagnostics-list">
-                                <div>
-                                    <dt>身分狀態</dt>
-                                    <dd>@IdentityStatusText(provider.IdentityStatus)</dd>
-                                </div>
-                                <div>
-                                    <dt>身分檢查時間</dt>
-                                    <dd>@FormatTimestamp(provider.CheckedAtUtc)</dd>
-                                </div>
+                                @if (provider.Kind != DashboardOverviewSnapshot.ProviderKind.Agy) {
+                                    <div>
+                                        <dt>身分狀態</dt>
+                                        <dd>@IdentityStatusText(provider.IdentityStatus)</dd>
+                                    </div>
+                                    <div>
+                                        <dt>身分檢查時間</dt>
+                                        <dd>@FormatTimestamp(provider.CheckedAtUtc)</dd>
+                                    </div>
+                                }
                                 <div>
                                     <dt>額度狀態</dt>
                                     <dd>@QuotaStatusText(provider.QuotaStatus)</dd>
@@ -177,12 +185,14 @@
 @code {
     private static readonly DashboardOverviewSnapshot.ProviderKind[] providerKinds = [
         DashboardOverviewSnapshot.ProviderKind.Claude,
-        DashboardOverviewSnapshot.ProviderKind.Codex
+        DashboardOverviewSnapshot.ProviderKind.Codex,
+        DashboardOverviewSnapshot.ProviderKind.Agy
     ];
     private readonly CancellationTokenSource lifetimeCancellation = new();
     private readonly AsyncLocal<bool> ownRead = new();
     private DashboardOverviewSnapshot.Provider? codexProvider;
     private DashboardOverviewSnapshot.Provider? claudeProvider;
+    private DashboardOverviewSnapshot.Provider? agyProvider;
     private RecommendationAccount? codexRecommendation;
     private RecommendationAccount? claudeRecommendation;
     private bool isLoading = true;
@@ -194,6 +204,7 @@
         Interlocked.Exchange(ref isReading, 1);
         ClaudeQuotas.StateChanged += OnQuotaStateChanged;
         CodexQuotas.StateChanged += OnQuotaStateChanged;
+        AgyQuotas.StateChanged += OnQuotaStateChanged;
         CancellationToken cancellationToken = lifetimeCancellation.Token;
         try {
             Task codexTask = ReadAndPublishProviderAsync(
@@ -204,7 +215,11 @@
                 DashboardOverviewSnapshot.ProviderKind.Claude,
                 cancellationToken
             );
-            await Task.WhenAll(codexTask, claudeTask);
+            Task agyTask = ReadAndPublishProviderAsync(
+                DashboardOverviewSnapshot.ProviderKind.Agy,
+                cancellationToken
+            );
+            await Task.WhenAll(codexTask, claudeTask, agyTask);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
         } finally {
             Interlocked.Exchange(ref isReading, 0);
@@ -225,6 +240,7 @@
         Volatile.Write(ref isDisposed, true);
         ClaudeQuotas.StateChanged -= OnQuotaStateChanged;
         CodexQuotas.StateChanged -= OnQuotaStateChanged;
+        AgyQuotas.StateChanged -= OnQuotaStateChanged;
         lifetimeCancellation.Cancel();
         lifetimeCancellation.Dispose();
         return ValueTask.CompletedTask;
@@ -252,7 +268,8 @@
                 try {
                     await Task.WhenAll(
                         ReadAndPublishProviderAsync(DashboardOverviewSnapshot.ProviderKind.Claude, cancellationToken),
-                        ReadAndPublishProviderAsync(DashboardOverviewSnapshot.ProviderKind.Codex, cancellationToken)
+                        ReadAndPublishProviderAsync(DashboardOverviewSnapshot.ProviderKind.Codex, cancellationToken),
+                        ReadAndPublishProviderAsync(DashboardOverviewSnapshot.ProviderKind.Agy, cancellationToken)
                     );
                 } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 }
@@ -272,9 +289,11 @@
         DashboardOverviewSnapshot.Provider provider;
         ownRead.Value = true;
         try {
-            provider = kind == DashboardOverviewSnapshot.ProviderKind.Codex
-                ? await OverviewReader.ReadCodexAsync(cancellationToken)
-                : await OverviewReader.ReadClaudeAsync(cancellationToken);
+            provider = kind switch {
+                DashboardOverviewSnapshot.ProviderKind.Codex => await OverviewReader.ReadCodexAsync(cancellationToken),
+                DashboardOverviewSnapshot.ProviderKind.Agy => await OverviewReader.ReadAgyAsync(cancellationToken),
+                _ => await OverviewReader.ReadClaudeAsync(cancellationToken)
+            };
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -291,9 +310,13 @@
         {
             ownRead.Value = true;
             try {
-                recommendation = kind == DashboardOverviewSnapshot.ProviderKind.Codex
-                    ? await OverviewReader.ReadCodexRecommendationAsync(cancellationToken)
-                    : await OverviewReader.ReadClaudeRecommendationAsync(cancellationToken);
+                recommendation = kind switch {
+                    DashboardOverviewSnapshot.ProviderKind.Codex
+                        => await OverviewReader.ReadCodexRecommendationAsync(cancellationToken),
+                    DashboardOverviewSnapshot.ProviderKind.Claude
+                        => await OverviewReader.ReadClaudeRecommendationAsync(cancellationToken),
+                    _ => null
+                };
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 throw;
             } catch (Exception) {
@@ -306,12 +329,18 @@
             return;
         }
 
-        if (kind == DashboardOverviewSnapshot.ProviderKind.Codex) {
-            codexProvider = provider;
-            codexRecommendation = recommendation;
-        } else {
-            claudeProvider = provider;
-            claudeRecommendation = recommendation;
+        switch (kind) {
+            case DashboardOverviewSnapshot.ProviderKind.Codex:
+                codexProvider = provider;
+                codexRecommendation = recommendation;
+                break;
+            case DashboardOverviewSnapshot.ProviderKind.Agy:
+                agyProvider = provider;
+                break;
+            default:
+                claudeProvider = provider;
+                claudeRecommendation = recommendation;
+                break;
         }
 
         await InvokeAsync(StateHasChanged);
@@ -320,30 +349,63 @@
     private static DashboardOverviewSnapshot.Provider CreateReadFailure(
         DashboardOverviewSnapshot.ProviderKind kind
     ) {
-        bool isCodex = kind == DashboardOverviewSnapshot.ProviderKind.Codex;
-        return new(
-            kind,
-            DashboardOverviewSnapshot.IdentityStatus.Error,
-            DashboardOverviewSnapshot.QuotaStatus.Unknown,
-            null,
-            isCodex ? "Codex Desktop 身分與已保存額度" : "Claude Desktop 身分與已保存額度",
-            isCodex
-                ? "無法讀取 Codex Desktop 身分或已保存額度。"
-                : "無法讀取 Claude Desktop 身分或已保存額度。",
-            null,
-            null,
-            null,
-            [],
-            false
-        );
+        return kind switch {
+            DashboardOverviewSnapshot.ProviderKind.Agy => new(
+                kind,
+                DashboardOverviewSnapshot.IdentityStatus.Unknown,
+                DashboardOverviewSnapshot.QuotaStatus.Error,
+                null,
+                "agy CLI 額度查詢結果",
+                null,
+                "無法讀取 Antigravity 額度。",
+                null,
+                null,
+                [],
+                false
+            ),
+            DashboardOverviewSnapshot.ProviderKind.Codex => new(
+                kind,
+                DashboardOverviewSnapshot.IdentityStatus.Error,
+                DashboardOverviewSnapshot.QuotaStatus.Unknown,
+                null,
+                "Codex Desktop 身分與已保存額度",
+                "無法讀取 Codex Desktop 身分或已保存額度。",
+                null,
+                null,
+                null,
+                [],
+                false
+            ),
+            _ => new(
+                kind,
+                DashboardOverviewSnapshot.IdentityStatus.Error,
+                DashboardOverviewSnapshot.QuotaStatus.Unknown,
+                null,
+                "Claude Desktop 身分與已保存額度",
+                "無法讀取 Claude Desktop 身分或已保存額度。",
+                null,
+                null,
+                null,
+                [],
+                false
+            )
+        };
     }
 
     private static string ProviderTitle(DashboardOverviewSnapshot.ProviderKind kind) {
-        return kind == DashboardOverviewSnapshot.ProviderKind.Codex ? "Codex" : "Claude";
+        return kind switch {
+            DashboardOverviewSnapshot.ProviderKind.Codex => "Codex",
+            DashboardOverviewSnapshot.ProviderKind.Agy => "Antigravity",
+            _ => "Claude"
+        };
     }
 
     private static string ProviderKey(DashboardOverviewSnapshot.ProviderKind kind) {
-        return kind == DashboardOverviewSnapshot.ProviderKind.Codex ? "codex" : "claude";
+        return kind switch {
+            DashboardOverviewSnapshot.ProviderKind.Codex => "codex",
+            DashboardOverviewSnapshot.ProviderKind.Agy => "agy",
+            _ => "claude"
+        };
     }
 
     private static string LoadingLabel(DashboardOverviewSnapshot.ProviderKind kind) {
@@ -351,11 +413,19 @@
     }
 
     private DashboardOverviewSnapshot.Provider? GetProvider(DashboardOverviewSnapshot.ProviderKind kind) {
-        return kind == DashboardOverviewSnapshot.ProviderKind.Codex ? codexProvider : claudeProvider;
+        return kind switch {
+            DashboardOverviewSnapshot.ProviderKind.Codex => codexProvider,
+            DashboardOverviewSnapshot.ProviderKind.Agy => agyProvider,
+            _ => claudeProvider
+        };
     }
 
     private RecommendationAccount? GetRecommendation(DashboardOverviewSnapshot.ProviderKind kind) {
-        return kind == DashboardOverviewSnapshot.ProviderKind.Codex ? codexRecommendation : claudeRecommendation;
+        return kind switch {
+            DashboardOverviewSnapshot.ProviderKind.Codex => codexRecommendation,
+            DashboardOverviewSnapshot.ProviderKind.Agy => null,
+            _ => claudeRecommendation
+        };
     }
 
     private static string RecommendationHref(DashboardOverviewSnapshot.ProviderKind kind, Guid accountId) {
@@ -363,7 +433,23 @@
     }
 
     private static string ManagementHref(DashboardOverviewSnapshot.ProviderKind kind) {
-        return kind == DashboardOverviewSnapshot.ProviderKind.Codex ? "/codex" : "/claude";
+        return kind switch {
+            DashboardOverviewSnapshot.ProviderKind.Codex => "/codex",
+            DashboardOverviewSnapshot.ProviderKind.Agy => "/agy",
+            _ => "/claude"
+        };
+    }
+
+    private static string ManagementButtonText(DashboardOverviewSnapshot.ProviderKind kind) {
+        return kind == DashboardOverviewSnapshot.ProviderKind.Agy
+            ? "前往 Antigravity 頁面"
+            : $"前往 {ProviderTitle(kind)} 管理頁";
+    }
+
+    private static string NoQuotaText(DashboardOverviewSnapshot.ProviderKind kind) {
+        return kind == DashboardOverviewSnapshot.ProviderKind.Agy
+            ? "尚無可用額度。前往 Antigravity 頁面查看額度狀態。"
+            : $"尚無可用額度。前往 {ProviderTitle(kind)} 管理頁查看帳號與額度狀態。";
     }
 
     private static string IdentityStatusText(DashboardOverviewSnapshot.IdentityStatus status) {

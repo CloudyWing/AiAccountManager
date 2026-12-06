@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.AspNetCore.Components.Web;
@@ -10,6 +11,7 @@ using MudBlazor;
 using MudBlazor.Services;
 using NUnit.Framework;
 using CloudyWing.AiAccountManager.Application.Accounts;
+using CloudyWing.AiAccountManager.Application.Agy;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Application.Operations;
@@ -21,6 +23,7 @@ using CloudyWing.AiAccountManager.Desktop;
 using CloudyWing.AiAccountManager.Desktop.Components.Dashboard;
 using CloudyWing.AiAccountManager.Desktop.Components.Pages;
 using CloudyWing.AiAccountManager.Desktop.Components.Shared;
+using CloudyWing.AiAccountManager.Tests.Agy;
 using CloudyWing.AiAccountManager.Tests.Claude;
 using CloudyWing.AiAccountManager.Tests.Codex;
 
@@ -186,6 +189,7 @@ public sealed class DashboardComponentRenderTests {
             99,
             fixture.Now.AddDays(30)
         ));
+        fixture.AgyRepository.Seed(AgyTestData.CreateFreshView());
 
         string html = await RenderDashboardAsync(fixture.Reader);
 
@@ -416,8 +420,385 @@ public sealed class DashboardComponentRenderTests {
         }
     }
 
+    [Test]
+    public async Task ReadAgyNotificationsAsync_FreshSample_ReturnsOneSnapshotPerGroup() {
+        await using DashboardReaderFixture fixture = new(useCurrentTime: true);
+        fixture.AgyRepository.Seed(CreateAgyView(AgyQuotaSnapshot.RefreshStatus.Fresh, fixture.Now));
+
+        IReadOnlyList<NotificationSnapshot> snapshots = await fixture.Reader.ReadAgyNotificationsAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(snapshots, Has.Count.EqualTo(2));
+            Assert.That(snapshots.All(snapshot => snapshot.Provider == "agy"), Is.True);
+            Assert.That(snapshots.All(snapshot => snapshot.AccountId != Guid.Empty), Is.True);
+            Assert.That(snapshots[0].AccountId, Is.Not.EqualTo(snapshots[1].AccountId));
+            Assert.That(snapshots.All(snapshot => snapshot.Recommendation is null), Is.True);
+            Assert.That(snapshots[0].AccountId, Is.EqualTo(AgyNotificationAccountId.ForGroup("Gemini Models")));
+            Assert.That(snapshots[0].Windows.Select(window => window.Key), Is.EqualTo(new[] { "five-hour", "weekly" }));
+            Assert.That(snapshots[0].Windows.Select(window => window.Label), Is.EqualTo(new[] {
+                "Gemini Models 5 小時", "Gemini Models 每週"
+            }));
+            Assert.That(snapshots[0].Windows[0].RemainingPercent, Is.EqualTo(100m));
+            Assert.That(snapshots[0].Windows[1].RemainingPercent, Is.EqualTo(86m));
+            Assert.That(fixture.AgyClient.CallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task ReadAgyNotificationsAsync_FullWindow_HasNullResetAndOthersKeepReset() {
+        await using DashboardReaderFixture fixture = new(useCurrentTime: true);
+        fixture.AgyRepository.Seed(CreateAgyView(AgyQuotaSnapshot.RefreshStatus.Fresh, fixture.Now));
+
+        IReadOnlyList<NotificationSnapshot> snapshots = await fixture.Reader.ReadAgyNotificationsAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(snapshots[0].Windows[0].ResetsAtUtc, Is.Null);
+            Assert.That(snapshots[0].Windows[1].ResetsAtUtc, Is.EqualTo(new DateTimeOffset(2026, 12, 8, 14, 39, 8, TimeSpan.Zero)));
+            Assert.That(snapshots[1].Windows.All(window => window.ResetsAtUtc is null), Is.True);
+        }
+    }
+
+    [TestCase(AgyQuotaSnapshot.RefreshStatus.Stale)]
+    [TestCase(AgyQuotaSnapshot.RefreshStatus.Incomplete)]
+    [TestCase(AgyQuotaSnapshot.RefreshStatus.Error)]
+    public async Task ReadAgyNotificationsAsync_NotFreshStatus_ReturnsEmpty(AgyQuotaSnapshot.RefreshStatus status) {
+        await using DashboardReaderFixture fixture = new(useCurrentTime: true);
+        fixture.AgyRepository.Seed(CreateAgyView(status, fixture.Now));
+
+        IReadOnlyList<NotificationSnapshot> snapshots = await fixture.Reader.ReadAgyNotificationsAsync(CancellationToken.None);
+
+        Assert.That(snapshots, Is.Empty);
+    }
+
+    [Test]
+    public async Task ReadAgyNotificationsAsync_ExpiredFreshSnapshot_ReturnsEmpty() {
+        await using DashboardReaderFixture fixture = new(useCurrentTime: true);
+        fixture.AgyRepository.Seed(CreateAgyView(AgyQuotaSnapshot.RefreshStatus.Fresh, fixture.Now.AddDays(-1)));
+
+        IReadOnlyList<NotificationSnapshot> snapshots = await fixture.Reader.ReadAgyNotificationsAsync(CancellationToken.None);
+
+        Assert.That(snapshots, Is.Empty);
+    }
+
+    [Test]
+    public async Task ReadAgyNotificationsAsync_NoSnapshot_ReturnsEmpty() {
+        await using DashboardReaderFixture fixture = new(useCurrentTime: true);
+
+        IReadOnlyList<NotificationSnapshot> snapshots = await fixture.Reader.ReadAgyNotificationsAsync(CancellationToken.None);
+
+        Assert.That(snapshots, Is.Empty);
+    }
+
+    [Test]
+    public async Task AgyNotification_LowWeeklyQuota_NotifiesAntigravityWithoutRecommendation() {
+        await using DashboardReaderFixture fixture = new(useCurrentTime: true);
+        fixture.AgyRepository.Seed(new AgyQuotaSnapshot.View(
+            AgyTestData.CreateSnapshot(15, fixture.Now),
+            AgyQuotaSnapshot.RefreshStatus.Fresh,
+            fixture.Now,
+            null
+        ));
+        IReadOnlyList<NotificationSnapshot> snapshots = await fixture.Reader.ReadAgyNotificationsAsync(CancellationToken.None);
+        RecordingNotificationSink sink = new();
+
+        await new LowQuotaNotificationEvaluator(sink, new MemoryNotificationStore()).EvaluateAsync(snapshots, true, 20, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(sink.Messages, Has.Count.EqualTo(1));
+            Assert.That(sink.Messages[0].Provider, Is.EqualTo("agy"));
+            Assert.That(sink.Messages[0].Message, Is.EqualTo("Antigravity Gemini Models 每週額度剩 15%"));
+            Assert.That(sink.Messages[0].Message, Does.Not.StartWith("Claude"));
+            Assert.That(sink.Messages[0].Message, Does.Not.Contain("建議切換"));
+        }
+    }
+
+    [Test]
+    public async Task ReadAgyAsync_FreshSample_ProjectsFourWindowsWithGroupScope() {
+        await using DashboardReaderFixture fixture = new();
+        fixture.AgyRepository.Seed(AgyTestData.CreateFreshView());
+
+        DashboardOverviewSnapshot.Provider provider = await fixture.Reader.ReadAgyAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(provider.Kind, Is.EqualTo(DashboardOverviewSnapshot.ProviderKind.Agy));
+            Assert.That(provider.QuotaStatus, Is.EqualTo(DashboardOverviewSnapshot.QuotaStatus.Fresh));
+            Assert.That(provider.IdentityStatus, Is.EqualTo(DashboardOverviewSnapshot.IdentityStatus.Unknown));
+            Assert.That(provider.MaskedIdentity, Is.Null);
+            Assert.That(provider.IdentityMessage, Is.Null);
+            Assert.That(provider.SourceLabel, Is.EqualTo("agy CLI 額度查詢結果"));
+            Assert.That(provider.IsStale, Is.False);
+            Assert.That(provider.RetrievedAtUtc, Is.EqualTo(AgyTestData.Now));
+            Assert.That(provider.Windows.Select(window => window.Scope), Is.EqualTo(new[] {
+                "Gemini Models", "Gemini Models", "Claude and GPT models", "Claude and GPT models"
+            }));
+            Assert.That(provider.Windows.Select(window => window.Label), Is.EqualTo(new[] {
+                "5 小時", "每週", "5 小時", "每週"
+            }));
+            Assert.That(provider.Windows.Select(window => window.Key), Is.EqualTo(new[] {
+                "agy:Gemini Models:five-hour",
+                "agy:Gemini Models:weekly",
+                "agy:Claude and GPT models:five-hour",
+                "agy:Claude and GPT models:weekly"
+            }));
+            Assert.That(provider.Windows[1].RemainingPercent, Is.EqualTo(86m));
+            Assert.That(provider.Windows[1].IsFull, Is.False);
+            Assert.That(provider.Windows[1].ResetsAtUtc, Is.EqualTo(new DateTimeOffset(2026, 12, 8, 14, 39, 8, TimeSpan.Zero)));
+            Assert.That(provider.Windows.Where(window => window.IsFull).Count(), Is.EqualTo(3));
+            Assert.That(fixture.AgyClient.CallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task ReadAgyAsync_BelowFullWithoutResetTime_KeepsNullResetAndNotFull() {
+        await using DashboardReaderFixture fixture = new();
+        fixture.AgyRepository.Seed(new AgyQuotaSnapshot.View(
+            new AgyQuotaSnapshot(
+                AgyTestData.Now,
+                [
+                    new AgyQuotaSnapshot.Group(
+                        "Gemini Models",
+                        new AgyQuotaSnapshot.Window(90, false, null),
+                        new AgyQuotaSnapshot.Window(42, false, null)
+                    )
+                ]
+            ),
+            AgyQuotaSnapshot.RefreshStatus.Fresh,
+            AgyTestData.Now,
+            null
+        ));
+
+        DashboardOverviewSnapshot.Provider provider = await fixture.Reader.ReadAgyAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(provider.Windows, Has.Count.EqualTo(2));
+            Assert.That(provider.Windows.All(window => window.ResetsAtUtc is null), Is.True);
+            Assert.That(provider.Windows.All(window => !window.IsFull), Is.True);
+        }
+    }
+
+    [Test]
+    public async Task ReadAgyAsync_NotInstalled_ReturnsUnknownWithReasonAndNoWindows() {
+        await using DashboardReaderFixture fixture = new();
+        fixture.AgyRepository.Seed(new AgyQuotaSnapshot.View(
+            null,
+            AgyQuotaSnapshot.RefreshStatus.NotInstalled,
+            AgyTestData.Now,
+            "找不到 agy CLI，請先安裝並登入後再刷新。"
+        ));
+
+        DashboardOverviewSnapshot.Provider provider = await fixture.Reader.ReadAgyAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(provider.QuotaStatus, Is.EqualTo(DashboardOverviewSnapshot.QuotaStatus.Unknown));
+            Assert.That(provider.QuotaMessage, Is.EqualTo("找不到 agy CLI，請先安裝並登入後再刷新。"));
+            Assert.That(provider.Windows, Is.Empty);
+            Assert.That(provider.RetrievedAtUtc, Is.Null);
+            Assert.That(provider.CheckedAtUtc, Is.EqualTo(AgyTestData.Now));
+        }
+    }
+
+    [TestCase(AgyQuotaSnapshot.RefreshStatus.Error, "目前無法查詢額度，請確認 agy 已登入後再刷新。")]
+    [TestCase(AgyQuotaSnapshot.RefreshStatus.Incomplete, "額度資料格式無法辨識，請稍後再試。")]
+    public async Task ReadAgyAsync_FailureWithoutSnapshot_ReturnsUnknownWithReason(
+        AgyQuotaSnapshot.RefreshStatus status,
+        string message
+    ) {
+        await using DashboardReaderFixture fixture = new();
+        fixture.AgyRepository.Seed(new AgyQuotaSnapshot.View(null, status, AgyTestData.Now, message, 1, AgyTestData.Now.AddMinutes(1)));
+
+        DashboardOverviewSnapshot.Provider provider = await fixture.Reader.ReadAgyAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(provider.QuotaStatus, Is.EqualTo(DashboardOverviewSnapshot.QuotaStatus.Unknown));
+            Assert.That(provider.QuotaMessage, Is.EqualTo(message));
+            Assert.That(provider.Windows, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task ReadAgyAsync_Stale_ReturnsStaleWithPreviousWindows() {
+        await using DashboardReaderFixture fixture = new();
+        fixture.AgyRepository.Seed(new AgyQuotaSnapshot.View(
+            AgyTestData.CreateSnapshot(),
+            AgyQuotaSnapshot.RefreshStatus.Stale,
+            AgyTestData.Now,
+            "目前無法查詢額度，請確認 agy 已登入後再刷新。顯示的是上次成功的結果。"
+        ));
+
+        DashboardOverviewSnapshot.Provider provider = await fixture.Reader.ReadAgyAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(provider.QuotaStatus, Is.EqualTo(DashboardOverviewSnapshot.QuotaStatus.Stale));
+            Assert.That(provider.IsStale, Is.True);
+            Assert.That(provider.Windows, Has.Count.EqualTo(4));
+        }
+    }
+
+    [Test]
+    public async Task ReadAgyAsync_RepositoryThrows_ReturnsErrorWithoutExposingException() {
+        await using DashboardReaderFixture fixture = new();
+        fixture.AgyRepository.ThrowOnLoad = true;
+
+        DashboardOverviewSnapshot.Provider provider = await fixture.Reader.ReadAgyAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(provider.QuotaStatus, Is.EqualTo(DashboardOverviewSnapshot.QuotaStatus.Error));
+            Assert.That(provider.QuotaMessage, Is.EqualTo("無法讀取 Antigravity 額度。"));
+            Assert.That(provider.Windows, Is.Empty);
+            Assert.That(provider.QuotaMessage, Does.Not.Contain("load failed"));
+        }
+    }
+
+    [Test]
+    public async Task DashboardPage_AgyFreshSample_RendersAgyCardWithoutIdentityAndShowsFullQuotaText() {
+        await using DashboardReaderFixture fixture = new();
+        fixture.AgyRepository.Seed(AgyTestData.CreateFreshView());
+        SyntheticDashboardReader reader = new() { AgyHandler = fixture.Reader.ReadAgyAsync };
+
+        string html = await RenderDashboardAsync(reader);
+
+        int cardStart = html.IndexOf("data-provider=\"agy\"", StringComparison.Ordinal);
+        Assert.That(cardStart, Is.GreaterThanOrEqualTo(0));
+        string card = html[cardStart..];
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(html, Does.Contain("Claude、Codex 與 Antigravity 的目前身分、剩餘額度與異常分別呈現。"));
+            Assert.That(card, Does.Contain("Antigravity"));
+            Assert.That(card, Does.Contain("Gemini Models"));
+            Assert.That(card, Does.Contain("Claude and GPT models"));
+            Assert.That(card, Does.Contain("86%"));
+            Assert.That(Regex.Count(card, "額度充足"), Is.EqualTo(3));
+            Assert.That(card, Does.Contain("href=\"/agy\""));
+            Assert.That(card, Does.Contain("前往 Antigravity 頁面"));
+            Assert.That(card, Does.Contain("診斷明細"));
+            Assert.That(card, Does.Not.Contain("身分："));
+            Assert.That(card, Does.Not.Contain("身分狀態"));
+            Assert.That(card, Does.Not.Contain("身分檢查時間"));
+            Assert.That(card, Does.Not.Contain("已對應已保存帳號"));
+            Assert.That(card, Does.Not.Contain("身分未知"));
+            Assert.That(card, Does.Not.Contain("建議切換"));
+            Assert.That(card, Does.Not.Contain("重設時間：未知"));
+            Assert.That(card, Does.Not.Contain("管理頁"));
+            Assert.That(card, Does.Not.Contain("1970"));
+        }
+    }
+
+    [Test]
+    public async Task DashboardPage_AgyBelowFullWithoutReset_RendersUnknownResetTime() {
+        await using DashboardReaderFixture fixture = new();
+        fixture.AgyRepository.Seed(new AgyQuotaSnapshot.View(
+            new AgyQuotaSnapshot(
+                AgyTestData.Now,
+                [
+                    new AgyQuotaSnapshot.Group(
+                        "Gemini Models",
+                        new AgyQuotaSnapshot.Window(90, false, null),
+                        new AgyQuotaSnapshot.Window(42, false, null)
+                    )
+                ]
+            ),
+            AgyQuotaSnapshot.RefreshStatus.Fresh,
+            AgyTestData.Now,
+            null
+        ));
+        SyntheticDashboardReader reader = new() { AgyHandler = fixture.Reader.ReadAgyAsync };
+
+        string html = await RenderDashboardAsync(reader);
+
+        string card = html[html.IndexOf("data-provider=\"agy\"", StringComparison.Ordinal)..];
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(Regex.Count(card, "重設時間：未知"), Is.EqualTo(2));
+            Assert.That(card, Does.Not.Contain("額度充足"));
+            Assert.That(card, Does.Not.Contain("1970"));
+        }
+    }
+
+    [Test]
+    public async Task DashboardPage_AgyNotInstalled_RendersReasonAndNoQuotaRing() {
+        await using DashboardReaderFixture fixture = new();
+        fixture.AgyRepository.Seed(new AgyQuotaSnapshot.View(
+            null,
+            AgyQuotaSnapshot.RefreshStatus.NotInstalled,
+            AgyTestData.Now,
+            "找不到 agy CLI，請先安裝並登入後再刷新。"
+        ));
+        SyntheticDashboardReader reader = new() { AgyHandler = fixture.Reader.ReadAgyAsync };
+
+        string html = await RenderDashboardAsync(reader);
+
+        string card = html[html.IndexOf("data-provider=\"agy\"", StringComparison.Ordinal)..];
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(card, Does.Contain("找不到 agy CLI，請先安裝並登入後再刷新。"));
+            Assert.That(card, Does.Contain("尚無可用額度。前往 Antigravity 頁面查看額度狀態。"));
+            Assert.That(card, Does.Contain("額度未知"));
+            Assert.That(card, Does.Not.Contain("dashboard-ring-wrap"));
+            Assert.That(card, Does.Not.Contain("%"));
+            Assert.That(card, Does.Not.Contain("已對應已保存帳號"));
+        }
+    }
+
+    [Test]
+    public async Task DashboardPage_AgyReadThrows_ShowsFailureOnlyOnAgyCard() {
+        SyntheticDashboardReader reader = new() {
+            CodexHandler = _ => Task.FromResult(CreateProvider(
+                DashboardOverviewSnapshot.ProviderKind.Codex,
+                DashboardOverviewSnapshot.IdentityStatus.Matched,
+                DashboardOverviewSnapshot.QuotaStatus.Fresh,
+                "codex-mask@example.test",
+                "Codex source"
+            )),
+            AgyHandler = _ => throw new InvalidOperationException("secret failure detail")
+        };
+
+        string html = await RenderDashboardAsync(reader);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(html, Does.Contain("無法讀取 Antigravity 額度。"));
+            Assert.That(html, Does.Contain("codex-mask@example.test"));
+            Assert.That(html, Does.Not.Contain("secret failure detail"));
+        }
+    }
+
+    [Test]
+    public async Task DashboardPage_AgyStateChanged_ReloadsAgyUntilDisposed() {
+        int agyReads = 0;
+        SyntheticDashboardReader reader = new() {
+            AgyHandler = _ => {
+                agyReads++;
+                return Task.FromResult(CreateProvider(
+                    DashboardOverviewSnapshot.ProviderKind.Agy,
+                    DashboardOverviewSnapshot.IdentityStatus.Unknown,
+                    DashboardOverviewSnapshot.QuotaStatus.Unknown,
+                    null,
+                    "Agy source"
+                ));
+            }
+        };
+        await using ServiceProvider services = CreateRenderingServices(reader);
+        DashboardReaderFixture fixture = services.GetRequiredService<DashboardReaderFixture>();
+        HtmlRenderer renderer = new(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<DashboardPage>());
+        int initialReads = agyReads;
+
+        await renderer.Dispatcher.InvokeAsync(() => fixture.AgyQuota.GetViewAsync(CancellationToken.None));
+        for (int i = 0; i < 10; i++) {
+            await Task.Delay(10);
+            await renderer.Dispatcher.InvokeAsync(() => { });
+        }
+        int afterEventReads = agyReads;
+        await renderer.DisposeAsync();
+        fixture.AgyRepository.Seed(AgyTestData.CreateFreshView());
+        await fixture.AgyQuota.GetViewAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(initialReads, Is.EqualTo(1));
+            Assert.That(afterEventReads, Is.EqualTo(initialReads + 1));
+            Assert.That(agyReads, Is.EqualTo(afterEventReads));
+        }
+    }
+
     [TestCase("claude", Icons.Material.Filled.Flare)]
     [TestCase("codex", Icons.Material.Filled.Hive)]
+    [TestCase("agy", Icons.Material.Filled.AutoAwesome)]
     public async Task AccountAvatar_DefaultMode_RendersInitialAndBrandBadge(string provider, string icon) {
         await using ServiceProvider services = CreateRenderingServices(new SyntheticDashboardReader());
         Dictionary<string, object?> parameters = new() {
@@ -561,14 +942,14 @@ public sealed class DashboardComponentRenderTests {
         string completedHtml = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
 
         using (Assert.EnterMultipleScope()) {
-            Assert.That(loadingHtml, Does.Contain("正在分別讀取 Claude 與 Codex 額度。"));
+            Assert.That(loadingHtml, Does.Contain("正在分別讀取 Claude、Codex 與 Antigravity 額度。"));
             Assert.That(loadingHtml, Does.Contain("dashboard-skeleton-card"));
             Assert.That(partialHtml, Does.Contain("codex-loading-test@example.test"));
             Assert.That(partialHtml, Does.Contain("dashboard-skeleton-card"));
             Assert.That(partialHtml, Does.Not.Contain("Claude loading test"));
             Assert.That(completedHtml, Does.Contain("codex-loading-test@example.test"));
             Assert.That(completedHtml, Does.Contain("Claude loading test"));
-            Assert.That(completedHtml, Does.Not.Contain("正在分別讀取 Claude 與 Codex 額度。"));
+            Assert.That(completedHtml, Does.Not.Contain("正在分別讀取 Claude、Codex 與 Antigravity 額度。"));
         }
     }
 
@@ -660,7 +1041,7 @@ public sealed class DashboardComponentRenderTests {
         );
 
         using (Assert.EnterMultipleScope()) {
-            Assert.That(loadingHtml, Does.Contain("正在分別讀取 Claude 與 Codex 額度。"));
+            Assert.That(loadingHtml, Does.Contain("正在分別讀取 Claude、Codex 與 Antigravity 額度。"));
             Assert.That(cancellation, Is.Not.Null);
             Assert.That(codexToken.IsCancellationRequested, Is.True);
             Assert.That(claudeToken.IsCancellationRequested, Is.True);
@@ -804,6 +1185,10 @@ public sealed class DashboardComponentRenderTests {
         );
     }
 
+    private static AgyQuotaSnapshot.View CreateAgyView(AgyQuotaSnapshot.RefreshStatus status, DateTimeOffset retrievedAtUtc) {
+        return new AgyQuotaSnapshot.View(AgyTestData.CreateSnapshot(86, retrievedAtUtc), status, retrievedAtUtc, null);
+    }
+
     private static async Task<string> RenderDashboardAsync(IDashboardOverviewReader reader) {
         await using ServiceProvider services = CreateRenderingServices(reader);
         return await RenderComponentAsync<DashboardPage>(services);
@@ -888,6 +1273,7 @@ public sealed class DashboardComponentRenderTests {
             services.AddSingleton<DashboardReaderFixture>();
             services.AddSingleton(provider => provider.GetRequiredService<DashboardReaderFixture>().ClaudeQuota);
             services.AddSingleton(provider => provider.GetRequiredService<DashboardReaderFixture>().CodexQuota);
+            services.AddSingleton(provider => provider.GetRequiredService<DashboardReaderFixture>().AgyQuota);
         }
 
         return services.BuildServiceProvider();
@@ -1027,7 +1413,15 @@ public sealed class DashboardComponentRenderTests {
                 claudeOperationGate,
                 claudeClock
             );
-            Reader = new(codexIdentity, CodexQuota, claudeAccounts, ClaudeQuota, CodexCatalog);
+            AgyClient = new();
+            AgyRepository = new();
+            AgyQuota = new(
+                AgyClient,
+                AgyRepository,
+                new ExclusiveOperationCoordinator(),
+                new AgyTestClock { UtcNow = Now }
+            );
+            Reader = new(codexIdentity, CodexQuota, claudeAccounts, ClaudeQuota, AgyQuota, CodexCatalog);
         }
 
         public DateTimeOffset Now { get; }
@@ -1047,6 +1441,12 @@ public sealed class DashboardComponentRenderTests {
         public CodexQuotaService CodexQuota { get; }
 
         public ClaudeQuotaService ClaudeQuota { get; }
+
+        public AgyQuotaService AgyQuota { get; }
+
+        public AgyTestUsageClient AgyClient { get; }
+
+        public AgyTestQuotaRepository AgyRepository { get; }
 
         public ClaudeAccountProfile ClaudeProfile { get; }
 
@@ -1097,6 +1497,15 @@ public sealed class DashboardComponentRenderTests {
                 "Synthetic Claude source"
             ));
 
+        public Func<CancellationToken, Task<DashboardOverviewSnapshot.Provider>> AgyHandler { get; set; } = _ =>
+            Task.FromResult(CreateProvider(
+                DashboardOverviewSnapshot.ProviderKind.Agy,
+                DashboardOverviewSnapshot.IdentityStatus.Unknown,
+                DashboardOverviewSnapshot.QuotaStatus.Unknown,
+                null,
+                "Synthetic Agy source"
+            ));
+
         public CancellationToken CodexToken { get; private set; }
 
         public CancellationToken ClaudeToken { get; private set; }
@@ -1115,6 +1524,10 @@ public sealed class DashboardComponentRenderTests {
             ClaudeToken = cancellationToken;
             ClaudeTask = ClaudeHandler(cancellationToken);
             return ClaudeTask;
+        }
+
+        public Task<DashboardOverviewSnapshot.Provider> ReadAgyAsync(CancellationToken cancellationToken) {
+            return AgyHandler(cancellationToken);
         }
     }
 

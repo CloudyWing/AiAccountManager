@@ -1,4 +1,5 @@
 using CloudyWing.AiAccountManager.Application.Accounts;
+using CloudyWing.AiAccountManager.Application.Agy;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Application.Recommendations;
@@ -13,11 +14,13 @@ namespace CloudyWing.AiAccountManager.Desktop.Components.Dashboard;
 public sealed class DashboardOverviewReader : IDashboardOverviewReader {
     private const string CodexSourceLabel = "Codex Desktop 身分與已保存額度";
     private const string ClaudeSourceLabel = "Claude Desktop 身分與已保存額度";
+    private const string AgySourceLabel = "agy CLI 額度查詢結果";
     private const string FreePlanLabel = "免費方案";
     private readonly CodexLocalIdentityService codexIdentity;
     private readonly CodexQuotaService codexQuota;
     private readonly ClaudeAccountService claudeAccounts;
     private readonly ClaudeQuotaService claudeQuota;
+    private readonly AgyQuotaService agyQuota;
     private readonly IAccountCatalogRepository? catalog;
     private readonly SettingsService? settings;
     private readonly AccountRecommendationService recommendations = new();
@@ -29,6 +32,7 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
     /// <param name="codexQuota">Codex 已保存額度讀取服務。</param>
     /// <param name="claudeAccounts">Claude Desktop 身分與 profile 讀取服務。</param>
     /// <param name="claudeQuota">Claude 已保存額度讀取服務。</param>
+    /// <param name="agyQuota">Antigravity 已保存額度讀取服務。</param>
     /// <param name="catalog">Codex 帳號清單儲存庫。</param>
     /// <param name="settings">額度刷新間隔設定。</param>
     public DashboardOverviewReader(
@@ -36,6 +40,7 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
         CodexQuotaService codexQuota,
         ClaudeAccountService claudeAccounts,
         ClaudeQuotaService claudeQuota,
+        AgyQuotaService agyQuota,
         IAccountCatalogRepository? catalog = null,
         SettingsService? settings = null
     ) {
@@ -43,6 +48,7 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
         this.codexQuota = codexQuota;
         this.claudeAccounts = claudeAccounts;
         this.claudeQuota = claudeQuota;
+        this.agyQuota = agyQuota;
         this.catalog = catalog;
         this.settings = settings;
     }
@@ -56,22 +62,22 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
         if (catalog is null) {
             return null;
         }
-        CodexLocalIdentitySnapshot identity = await codexIdentity.ReadDashboardSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        CodexLocalIdentitySnapshot identity = await codexIdentity.ReadDashboardSnapshotAsync(cancellationToken);
         if (identity.Status != CodexLocalIdentityStatus.Matched || identity.MatchedProfileAccountId is not Guid currentId) {
             return null;
         }
 
-        return await ReadCodexRecommendationForAsync(currentId, cancellationToken).ConfigureAwait(false);
+        return await ReadCodexRecommendationForAsync(currentId, cancellationToken);
     }
 
     private async Task<RecommendationAccount?> ReadCodexRecommendationForAsync(Guid currentId, CancellationToken cancellationToken) {
         if (catalog is null) {
             return null;
         }
-        IAccountCatalogRepository.Snapshot snapshot = await catalog.LoadAsync(cancellationToken).ConfigureAwait(false);
+        IAccountCatalogRepository.Snapshot snapshot = await catalog.LoadAsync(cancellationToken);
         List<RecommendationAccount> accounts = [];
         foreach (CodexAccountProfile profile in snapshot.Accounts) {
-            QuotaSnapshotView view = await codexQuota.GetViewAsync(profile.AccountId, cancellationToken).ConfigureAwait(false);
+            QuotaSnapshotView view = await codexQuota.GetViewAsync(profile.AccountId, cancellationToken);
             QuotaSuccessfulSnapshot? quota = view.Snapshot?.LastSuccessfulSnapshot;
             string name = !string.IsNullOrWhiteSpace(profile.Alias) && !profile.Alias.Contains('@')
                 ? profile.Alias : profile.MaskedIdentity;
@@ -89,13 +95,13 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
     /// <param name="cancellationToken">取消讀取的權杖。</param>
     /// <returns>符合條件的安全帳號建議。</returns>
     public async Task<RecommendationAccount?> ReadClaudeRecommendationAsync(CancellationToken cancellationToken) {
-        ClaudeAccountService.PageState state = await claudeAccounts.GetPageStateAsync(cancellationToken).ConfigureAwait(false);
+        ClaudeAccountService.PageState state = await claudeAccounts.GetPageStateAsync(cancellationToken);
         if (state.RecoveryRequired || state.CurrentIdentity.Status != ClaudeAccountService.IdentityStatus.Verified
             || state.CurrentIdentity.MatchedProfile is not ClaudeAccountProfile current) {
             return null;
         }
 
-        return await ReadClaudeRecommendationForAsync(state, current.ProfileId, cancellationToken).ConfigureAwait(false);
+        return await ReadClaudeRecommendationForAsync(state, current.ProfileId, cancellationToken);
     }
 
     private async Task<RecommendationAccount?> ReadClaudeRecommendationForAsync(
@@ -103,7 +109,7 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
     ) {
         List<RecommendationAccount> accounts = [];
         foreach (ClaudeAccountProfile profile in state.Profiles) {
-            ClaudeQuotaSnapshot.View view = await claudeQuota.GetViewAsync(profile.ProfileId, cancellationToken).ConfigureAwait(false);
+            ClaudeQuotaSnapshot.View view = await claudeQuota.GetViewAsync(profile.ProfileId, cancellationToken);
             ClaudeQuotaSnapshot.Window? session = view.Snapshot?.Windows.FirstOrDefault(window => window.Key == "session");
             ClaudeQuotaSnapshot.Window? weekly = view.Snapshot?.Windows.FirstOrDefault(window => window.Key == "weekly_all");
             string name = DisplayableClaudeIdentity(profile, null) ?? "未知帳號";
@@ -123,11 +129,11 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
     /// <param name="cancellationToken">取消權杖。</param>
     /// <returns>有效的通知快照；無法確認時為 null。</returns>
     public async Task<NotificationSnapshot?> ReadCodexNotificationAsync(CancellationToken cancellationToken) {
-        CodexLocalIdentitySnapshot identity = await codexIdentity.ReadDashboardSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        CodexLocalIdentitySnapshot identity = await codexIdentity.ReadDashboardSnapshotAsync(cancellationToken);
         if (identity.Status != CodexLocalIdentityStatus.Matched || identity.MatchedProfileAccountId is not Guid accountId) {
             return null;
         }
-        QuotaSnapshotView view = await codexQuota.GetViewAsync(accountId, cancellationToken).ConfigureAwait(false);
+        QuotaSnapshotView view = await codexQuota.GetViewAsync(accountId, cancellationToken);
         if (view.AccountId != accountId || view.Snapshot?.AccountId != accountId
             || view.Status != QuotaDisplayStatus.Fresh || view.IsStale || view.Snapshot?.LastSuccessfulSnapshot is not QuotaSuccessfulSnapshot quota) {
             return null;
@@ -137,7 +143,7 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
         }
         RecommendationAccount? recommendation = null;
         try {
-            recommendation = await ReadCodexRecommendationForAsync(accountId, cancellationToken).ConfigureAwait(false);
+            recommendation = await ReadCodexRecommendationForAsync(accountId, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -153,12 +159,12 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
     /// <param name="cancellationToken">取消權杖。</param>
     /// <returns>有效的通知快照；無法確認時為 null。</returns>
     public async Task<NotificationSnapshot?> ReadClaudeNotificationAsync(CancellationToken cancellationToken) {
-        ClaudeAccountService.PageState state = await claudeAccounts.GetPageStateAsync(cancellationToken).ConfigureAwait(false);
+        ClaudeAccountService.PageState state = await claudeAccounts.GetPageStateAsync(cancellationToken);
         if (state.RecoveryRequired || state.CurrentIdentity.Status != ClaudeAccountService.IdentityStatus.Verified
             || state.CurrentIdentity.MatchedProfile is not ClaudeAccountProfile profile) {
             return null;
         }
-        ClaudeQuotaSnapshot.View view = await claudeQuota.GetViewAsync(profile.ProfileId, cancellationToken).ConfigureAwait(false);
+        ClaudeQuotaSnapshot.View view = await claudeQuota.GetViewAsync(profile.ProfileId, cancellationToken);
         int interval = settings?.Settings?.QuotaRefreshIntervalMinutes ?? AppSettings.Defaults.QuotaRefreshIntervalMinutes;
         if (view.ProfileId != profile.ProfileId || view.Status != ClaudeQuotaSnapshot.RefreshStatus.Fresh
             || view.Snapshot is not ClaudeQuotaSnapshot quota || quota.ProfileId != profile.ProfileId
@@ -175,7 +181,7 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
         }
         RecommendationAccount? recommendation = null;
         try {
-            recommendation = await ReadClaudeRecommendationForAsync(state, profile.ProfileId, cancellationToken).ConfigureAwait(false);
+            recommendation = await ReadClaudeRecommendationForAsync(state, profile.ProfileId, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -184,12 +190,39 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
         return new("claude", profile.ProfileId, recommendation?.DisplayName, windows);
     }
 
+    /// <summary>讀取 Antigravity 各額度組別的通知資料。</summary>
+    /// <param name="cancellationToken">取消權杖。</param>
+    /// <returns>每個組別一份通知快照；額度非最新有效狀態時為空清單。</returns>
+    public async Task<IReadOnlyList<NotificationSnapshot>> ReadAgyNotificationsAsync(CancellationToken cancellationToken) {
+        AgyQuotaSnapshot.View view = await agyQuota.GetViewAsync(cancellationToken);
+        int interval = settings?.Settings?.QuotaRefreshIntervalMinutes ?? AppSettings.Defaults.QuotaRefreshIntervalMinutes;
+        if (view.Status != AgyQuotaSnapshot.RefreshStatus.Fresh
+            || view.Snapshot is not AgyQuotaSnapshot quota
+            || quota.RetrievedAtUtc < DateTimeOffset.UtcNow.AddMinutes(-interval)) {
+            return [];
+        }
+
+        List<NotificationSnapshot> snapshots = [];
+        foreach (AgyQuotaSnapshot.Group group in quota.Groups) {
+            snapshots.Add(new(
+                "agy",
+                AgyNotificationAccountId.ForGroup(group.Name),
+                null,
+                [
+                    CreateAgyNotificationWindow("five-hour", $"{group.Name} 5 小時", group.FiveHour),
+                    CreateAgyNotificationWindow("weekly", $"{group.Name} 每週", group.Weekly)
+                ]
+            ));
+        }
+
+        return snapshots;
+    }
+
     /// <inheritdoc />
     public async Task<DashboardOverviewSnapshot.Provider> ReadCodexAsync(CancellationToken cancellationToken) {
         try {
             CodexLocalIdentitySnapshot identity = await codexIdentity
-                .ReadDashboardSnapshotAsync(cancellationToken)
-                .ConfigureAwait(false);
+                .ReadDashboardSnapshotAsync(cancellationToken);
             if (identity.Status != CodexLocalIdentityStatus.Matched
                 || identity.MatchedProfileAccountId is not Guid accountId) {
                 DashboardOverviewSnapshot.IdentityStatus identityStatus = identity.Status == CodexLocalIdentityStatus.Matched
@@ -214,8 +247,7 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
             }
 
             QuotaSnapshotView view = await codexQuota
-                .GetViewAsync(accountId, cancellationToken)
-                .ConfigureAwait(false);
+                .GetViewAsync(accountId, cancellationToken);
             if (view.AccountId != accountId
                 || (view.Snapshot is QuotaSnapshotRecord snapshot && snapshot.AccountId != accountId)) {
                 return CreateProvider(
@@ -288,8 +320,7 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
     public async Task<DashboardOverviewSnapshot.Provider> ReadClaudeAsync(CancellationToken cancellationToken) {
         try {
             ClaudeAccountService.PageState pageState = await claudeAccounts
-                .GetPageStateAsync(cancellationToken)
-                .ConfigureAwait(false);
+                .GetPageStateAsync(cancellationToken);
             ClaudeAccountService.CurrentIdentity identity = pageState.CurrentIdentity;
             ClaudeAccountProfile? profile = identity.MatchedProfile;
             DashboardOverviewSnapshot.IdentityStatus identityStatus = MapClaudeIdentityStatus(
@@ -323,8 +354,7 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
             }
 
             ClaudeQuotaSnapshot.View view = await claudeQuota
-                .GetViewAsync(profile.ProfileId, cancellationToken)
-                .ConfigureAwait(false);
+                .GetViewAsync(profile.ProfileId, cancellationToken);
             if (view.ProfileId != profile.ProfileId
                 || (view.Snapshot is ClaudeQuotaSnapshot snapshot && snapshot.ProfileId != profile.ProfileId)) {
                 return CreateProvider(
@@ -393,6 +423,50 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
                 ClaudeSourceLabel,
                 "無法讀取 Claude Desktop 身分或已保存額度。",
                 null,
+                null,
+                null,
+                [],
+                false
+            );
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<DashboardOverviewSnapshot.Provider> ReadAgyAsync(CancellationToken cancellationToken) {
+        try {
+            AgyQuotaSnapshot.View view = await agyQuota.GetViewAsync(cancellationToken);
+            List<DashboardOverviewSnapshot.QuotaWindow> windows = [];
+            if (view.Snapshot is AgyQuotaSnapshot snapshot) {
+                foreach (AgyQuotaSnapshot.Group group in snapshot.Groups) {
+                    windows.Add(CreateAgyWindow($"agy:{group.Name}:five-hour", "5 小時", group.Name, group.FiveHour));
+                    windows.Add(CreateAgyWindow($"agy:{group.Name}:weekly", "每週", group.Name, group.Weekly));
+                }
+            }
+
+            return CreateProvider(
+                DashboardOverviewSnapshot.ProviderKind.Agy,
+                DashboardOverviewSnapshot.IdentityStatus.Unknown,
+                MapAgyQuotaStatus(view),
+                null,
+                AgySourceLabel,
+                null,
+                view.Message,
+                view.LastAttemptAtUtc,
+                view.Snapshot?.RetrievedAtUtc,
+                windows,
+                view.Status == AgyQuotaSnapshot.RefreshStatus.Stale
+            );
+        } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+            throw;
+        } catch (Exception) {
+            return CreateProvider(
+                DashboardOverviewSnapshot.ProviderKind.Agy,
+                DashboardOverviewSnapshot.IdentityStatus.Unknown,
+                DashboardOverviewSnapshot.QuotaStatus.Error,
+                null,
+                AgySourceLabel,
+                null,
+                "無法讀取 Antigravity 額度。",
                 null,
                 null,
                 [],
@@ -503,6 +577,37 @@ public sealed class DashboardOverviewReader : IDashboardOverviewReader {
             ClaudeQuotaSnapshot.RefreshStatus.Incomplete => DashboardOverviewSnapshot.QuotaStatus.Incomplete,
             _ => DashboardOverviewSnapshot.QuotaStatus.Unknown
         };
+    }
+
+    private static DashboardOverviewSnapshot.QuotaStatus MapAgyQuotaStatus(AgyQuotaSnapshot.View view) {
+        // 沒有快照時 Error 與 Incomplete 一併對映為未知，原因由 QuotaMessage 表達。
+        return view.Status switch {
+            AgyQuotaSnapshot.RefreshStatus.Refreshing => DashboardOverviewSnapshot.QuotaStatus.Refreshing,
+            AgyQuotaSnapshot.RefreshStatus.Fresh => DashboardOverviewSnapshot.QuotaStatus.Fresh,
+            AgyQuotaSnapshot.RefreshStatus.Stale => DashboardOverviewSnapshot.QuotaStatus.Stale,
+            AgyQuotaSnapshot.RefreshStatus.Error when view.Snapshot is not null => DashboardOverviewSnapshot.QuotaStatus.Error,
+            AgyQuotaSnapshot.RefreshStatus.Incomplete when view.Snapshot is not null
+                => DashboardOverviewSnapshot.QuotaStatus.Incomplete,
+            _ => DashboardOverviewSnapshot.QuotaStatus.Unknown
+        };
+    }
+
+    private static NotificationWindow CreateAgyNotificationWindow(
+        string key,
+        string label,
+        AgyQuotaSnapshot.Window window
+    ) {
+        // 滿額視窗的重置時間不構成有意義的週期，以 null 走 no-reset 路徑讓通知重新武裝。
+        return new(key, label, window.RemainingPercent, window.IsFull ? null : window.ResetsAtUtc);
+    }
+
+    private static DashboardOverviewSnapshot.QuotaWindow CreateAgyWindow(
+        string key,
+        string label,
+        string scope,
+        AgyQuotaSnapshot.Window window
+    ) {
+        return new(key, label, scope, window.RemainingPercent, window.ResetsAtUtc, window.IsFull);
     }
 
     private static bool IsInvalidPercent(QuotaWindow? window) {

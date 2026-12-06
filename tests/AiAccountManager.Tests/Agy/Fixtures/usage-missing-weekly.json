@@ -1,0 +1,22 @@
+{
+  "status": "SUCCESS",
+  "command": {
+    "name": "usage",
+    "data": {
+      "groups": [
+        {
+          "name": "Gemini Models",
+          "buckets": [
+            {
+              "id": "5h",
+              "name": "5h",
+              "window": "5h",
+              "remaining_fraction": 0.5,
+              "reset_time": "2026-12-05T20:35:58Z"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

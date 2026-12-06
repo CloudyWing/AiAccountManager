@@ -1,3 +1,4 @@
+using CloudyWing.AiAccountManager.Application.Agy;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Application.Runtime;
@@ -5,6 +6,7 @@ using CloudyWing.AiAccountManager.Application.Security;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Application.Updates;
 using CloudyWing.AiAccountManager.Application.Notifications;
+using CloudyWing.AiAccountManager.Windows.Agy;
 using CloudyWing.AiAccountManager.Windows.Claude;
 using CloudyWing.AiAccountManager.Windows.Codex;
 using CloudyWing.AiAccountManager.Windows.Runtime;
@@ -37,6 +39,9 @@ public static class WindowsServiceCollectionExtensions {
         services.AddSingleton<IQuotaSnapshotRepository, JsonQuotaSnapshotRepository>();
         services.AddSingleton<IClaudeAccountRepository, WindowsClaudeAccountRepository>();
         services.AddSingleton<IClaudeQuotaRepository, JsonClaudeQuotaRepository>();
+        services.AddSingleton<IAgyQuotaRepository, JsonAgyQuotaRepository>();
+        services.AddSingleton<IAgyExecutableLocator, WindowsAgyExecutableLocator>();
+        services.AddSingleton<IAgyUsageClient, WindowsAgyUsageClient>();
         services.AddSingleton<IClaudeDesktopInstallationLocator, WindowsClaudeDesktopInstallationLocator>();
         services.AddSingleton<IClaudeDesktopProfileStore, WindowsClaudeDesktopProfileStore>();
         services.AddSingleton<IClaudeDesktopProcessController, WindowsClaudeDesktopProcessController>();

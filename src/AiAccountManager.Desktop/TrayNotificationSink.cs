@@ -29,11 +29,11 @@ public sealed class TrayNotificationSink : INotificationSink, IDisposable {
     /// <inheritdoc />
     public async Task<bool> SendAsync(NotificationRequest request, CancellationToken cancellationToken) {
         cancellationToken.ThrowIfCancellationRequested();
-        if (request.Provider is not ("claude" or "codex") || string.IsNullOrWhiteSpace(request.Type)
+        if (request.Provider is not ("claude" or "codex" or "agy") || string.IsNullOrWhiteSpace(request.Type)
             || string.IsNullOrWhiteSpace(request.Title) || string.IsNullOrWhiteSpace(request.Message)) {
             return false;
         }
-        await sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await sendGate.WaitAsync(cancellationToken);
         try {
             lock (sync) {
                 currentProvider = request.Activatable ? request.Provider : null;
@@ -62,7 +62,7 @@ public sealed class TrayNotificationSink : INotificationSink, IDisposable {
             provider = currentProvider;
             currentProvider = null;
         }
-        if (provider is "claude" or "codex") {
+        if (provider is "claude" or "codex" or "agy") {
             Activated?.Invoke(provider);
         }
     }

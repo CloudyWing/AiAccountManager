@@ -127,7 +127,7 @@ public partial class MainWindow : Window {
     /// <param name="provider">已驗證的 provider。</param>
     /// <returns>導覽工作。</returns>
     public async Task NavigateToProviderAsync(string provider) {
-        if (provider is not ("claude" or "codex")) {
+        if (provider is not ("claude" or "codex" or "agy")) {
             return;
         }
         for (int attempt = 0; attempt < 50 && !closeAllowed; attempt++) {
