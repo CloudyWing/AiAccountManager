@@ -98,42 +98,42 @@ public sealed class CodexQuotaService {
         try {
             string outcome;
             await using (IOperationLease lease = await operationCoordinator
-                .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken).ConfigureAwait(false)) {
+                .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken)) {
                 using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.CancellationToken);
                 CancellationToken token = linked.Token;
-                IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(token).ConfigureAwait(false);
+                IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(token);
                 CodexAccountProfile? profile = catalog.Accounts.FirstOrDefault(account => account.AccountId == accountId);
                 if (profile is null || profile.ProfileRevision != profileRevision) {
                     return "profileChanged";
                 }
 
                 await using ICodexAppServerSession session = await sessionFactory
-                    .CreateAsync(accountId, profile.ProfileRevision, token).ConfigureAwait(false);
-                await session.InitializeAsync(token).ConfigureAwait(false);
-                CodexAccountRead account = await ReadWithTimeoutAsync(t => session.ReadAccountAsync(false, t), token).ConfigureAwait(false);
+                    .CreateAsync(accountId, profile.ProfileRevision, token);
+                await session.InitializeAsync(token);
+                CodexAccountRead account = await ReadWithTimeoutAsync(t => session.ReadAccountAsync(false, t), token);
                 if (!string.Equals(account.AccountType, "chatgpt", StringComparison.Ordinal)
                     || !IsIdentityMatch(profile, account.AccountId, account.Email)) {
                     return "profileChanged";
                 }
 
-                IAccountCatalogRepository.Snapshot current = await catalogRepository.LoadAsync(token).ConfigureAwait(false);
+                IAccountCatalogRepository.Snapshot current = await catalogRepository.LoadAsync(token);
                 CodexAccountProfile? latest = current.Accounts.FirstOrDefault(candidate => candidate.AccountId == accountId);
                 if (latest is null || latest.ProfileRevision != profile.ProfileRevision
                     || !string.Equals(latest.IdentityFingerprint, profile.IdentityFingerprint, StringComparison.Ordinal)) {
                     return "profileChanged";
                 }
 
-                if (beforeSend is not null && !await beforeSend(token).ConfigureAwait(false)) {
+                if (beforeSend is not null && !await beforeSend(token)) {
                     return "cancelled";
                 }
                 if (beforeSend is not null && token.IsCancellationRequested) { return "cancelled"; }
                 token.ThrowIfCancellationRequested();
-                outcome = await ReadWithTimeoutAsync(t => session.ConsumeResetCreditAsync(key, creditId, t), token).ConfigureAwait(false);
+                outcome = await ReadWithTimeoutAsync(t => session.ConsumeResetCreditAsync(key, creditId, t), token);
             }
 
             if (outcome == "reset") {
                 try {
-                    QuotaSnapshotView refreshed = await RefreshCoreAsync(accountId, CancellationToken.None, afterReset: true).ConfigureAwait(false);
+                    QuotaSnapshotView refreshed = await RefreshCoreAsync(accountId, CancellationToken.None, afterReset: true);
                     if (refreshed.Status != QuotaDisplayStatus.Fresh) {
                         return "resetRefreshFailed";
                     }
@@ -164,8 +164,7 @@ public sealed class CodexQuotaService {
         }
 
         IAccountCatalogRepository.Snapshot catalog = await catalogRepository
-            .LoadAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .LoadAsync(cancellationToken);
         CodexAccountProfile? profile = catalog.Accounts.FirstOrDefault(account => account.AccountId == accountId);
         if (profile is null) {
             return new QuotaSnapshotView(accountId, null, QuotaDisplayStatus.Unknown, false, "找不到 Codex 額度帳號。");
@@ -174,8 +173,7 @@ public sealed class CodexQuotaService {
         IQuotaSnapshotRepository.Snapshot? stored;
         try {
             stored = await snapshotRepository
-                .LoadAsync(accountId, cancellationToken)
-                .ConfigureAwait(false);
+                .LoadAsync(accountId, cancellationToken);
         } catch (JsonException) {
             return CreateUnreadableSnapshotView(accountId);
         } catch (InvalidDataException) {
@@ -200,7 +198,7 @@ public sealed class CodexQuotaService {
             isRefreshing = flights.ContainsKey(accountId);
         }
 
-        AppSettings settings = await ReadSettingsAsync(cancellationToken).ConfigureAwait(false);
+        AppSettings settings = await ReadSettingsAsync(cancellationToken);
         return CreateView(accountId, snapshot, settings.QuotaRefreshIntervalMinutes, isRefreshing);
     }
 
@@ -240,7 +238,7 @@ public sealed class CodexQuotaService {
         }
 
         try {
-            return await flight.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return await flight.Completion.Task.WaitAsync(cancellationToken);
         } finally {
             ReleaseFlightWaiter(accountId, flight);
         }
@@ -291,12 +289,12 @@ public sealed class CodexQuotaService {
         bool canceled = false;
         CancellationToken flightToken = flight.Cancellation.Token;
         try {
-            result = await RefreshCoreAsync(accountId, flightToken).ConfigureAwait(false);
+            result = await RefreshCoreAsync(accountId, flightToken);
         } catch (OperationCanceledException) when (flightToken.IsCancellationRequested) {
             canceled = true;
         } catch (Exception) {
             try {
-                result = await GetViewAsync(accountId, CancellationToken.None).ConfigureAwait(false);
+                result = await GetViewAsync(accountId, CancellationToken.None);
             } catch (Exception) {
                 result = new QuotaSnapshotView(
                     accountId,
@@ -328,16 +326,14 @@ public sealed class CodexQuotaService {
 
     private async Task<QuotaSnapshotView> RefreshCoreAsync(Guid accountId, CancellationToken cancellationToken, bool afterReset = false) {
         await using IOperationLease operationLease = await operationCoordinator
-            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken)
-            .ConfigureAwait(false);
+            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken);
         using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             operationLease.CancellationToken
         );
         CancellationToken operationToken = operationCancellation.Token;
         IAccountCatalogRepository.Snapshot initialCatalog = await catalogRepository
-            .LoadAsync(operationToken)
-            .ConfigureAwait(false);
+            .LoadAsync(operationToken);
         CodexAccountProfile? profile = initialCatalog.Accounts.FirstOrDefault(account => account.AccountId == accountId);
         if (profile is null) {
             return new QuotaSnapshotView(accountId, null, QuotaDisplayStatus.Unknown, false, "找不到 Codex 額度帳號。");
@@ -345,8 +341,7 @@ public sealed class CodexQuotaService {
         CodexAccountProfile initialProfile = profile;
 
         IQuotaSnapshotRepository.Snapshot? stored = await snapshotRepository
-            .LoadAsync(accountId, operationToken)
-            .ConfigureAwait(false);
+            .LoadAsync(accountId, operationToken);
         QuotaSnapshotRecord? previous = stored?.Data;
         if (previous is not null && !string.Equals(
             previous.IdentityFingerprint,
@@ -359,13 +354,13 @@ public sealed class CodexQuotaService {
         DateTimeOffset now = clock.UtcNow;
         if (!afterReset && previous?.LastAttempt is QuotaRefreshAttempt lastAttempt) {
             if (lastAttempt.Status == QuotaRefreshStatus.ReauthenticationRequired) {
-                return CreateView(accountId, previous, (await ReadSettingsAsync(operationToken).ConfigureAwait(false)).QuotaRefreshIntervalMinutes, false);
+                return CreateView(accountId, previous, (await ReadSettingsAsync(operationToken)).QuotaRefreshIntervalMinutes, false);
             }
 
             if ((lastAttempt.Status is QuotaRefreshStatus.Error or QuotaRefreshStatus.Incomplete)
                 && lastAttempt.RetryAtUtc is DateTimeOffset retryAt
                 && retryAt > now) {
-                return CreateView(accountId, previous, (await ReadSettingsAsync(operationToken).ConfigureAwait(false)).QuotaRefreshIntervalMinutes, false);
+                return CreateView(accountId, previous, (await ReadSettingsAsync(operationToken)).QuotaRefreshIntervalMinutes, false);
             }
         }
 
@@ -378,10 +373,9 @@ public sealed class CodexQuotaService {
             new QuotaRefreshAttempt(QuotaRefreshStatus.Refreshing, now, afterReset ? "after-reset" : null, failureCount, null, [])
         );
         IQuotaSnapshotRepository.SaveResult refreshSave = await snapshotRepository
-            .SaveAsync(refreshing, stored?.Sha256, operationToken)
-            .ConfigureAwait(false);
+            .SaveAsync(refreshing, stored?.Sha256, operationToken);
         if ((!refreshSave.Saved || refreshSave.Snapshot is null) && afterReset) {
-            stored = await snapshotRepository.LoadAsync(accountId, operationToken).ConfigureAwait(false);
+            stored = await snapshotRepository.LoadAsync(accountId, operationToken);
             previous = stored?.Data;
             if (previous is not null && !string.Equals(
                 previous.IdentityFingerprint, profile.IdentityFingerprint, StringComparison.Ordinal
@@ -394,22 +388,21 @@ public sealed class CodexQuotaService {
                 previous?.LastSuccessfulSnapshot,
                 new QuotaRefreshAttempt(QuotaRefreshStatus.Refreshing, now, "after-reset", failureCount, null, [])
             );
-            refreshSave = await snapshotRepository.SaveAsync(refreshing, stored?.Sha256, operationToken).ConfigureAwait(false);
+            refreshSave = await snapshotRepository.SaveAsync(refreshing, stored?.Sha256, operationToken);
         }
         if (!refreshSave.Saved || refreshSave.Snapshot is null) {
             if (afterReset) {
                 return new QuotaSnapshotView(accountId, previous, QuotaDisplayStatus.Error, true, "重置後額度刷新失敗。");
             }
-            return await GetViewAsync(accountId, operationToken).ConfigureAwait(false);
+            return await GetViewAsync(accountId, operationToken);
         }
 
         StateChanged?.Invoke(this, EventArgs.Empty);
         IQuotaSnapshotRepository.Snapshot currentStored = refreshSave.Snapshot;
         try {
             await using ICodexAppServerSession session = await sessionFactory
-                .CreateAsync(accountId, profile.ProfileRevision, operationToken)
-                .ConfigureAwait(false);
-            await session.InitializeAsync(operationToken).ConfigureAwait(false);
+                .CreateAsync(accountId, profile.ProfileRevision, operationToken);
+            await session.InitializeAsync(operationToken);
 
             using CancellationTokenSource notificationCancellation = CancellationTokenSource.CreateLinkedTokenSource(operationToken);
             Channel<string> notificationQueue = Channel.CreateBounded<string>(new BoundedChannelOptions(1) {
@@ -424,21 +417,21 @@ public sealed class CodexQuotaService {
                 () => Interlocked.Exchange(ref accountUpdatedSignal, 1),
                 notificationCancellation.Token
             );
-            QuotaReadResult read = await ReadQuotaAsync(session, operationToken).ConfigureAwait(false);
+            QuotaReadResult read = await ReadQuotaAsync(session, operationToken);
             int notificationPasses = 0;
             while (notificationPasses < 2 && notificationQueue.Reader.TryRead(out _)) {
                 notificationPasses++;
-                read = await ReadQuotaAsync(session, operationToken).ConfigureAwait(false);
+                read = await ReadQuotaAsync(session, operationToken);
             }
 
             notificationCancellation.Cancel();
             try {
-                await notificationPump.ConfigureAwait(false);
+                await notificationPump;
             } catch (OperationCanceledException) when (notificationCancellation.IsCancellationRequested) {
             }
 
             if (notificationQueue.Reader.TryRead(out _)) {
-                read = await ReadQuotaAsync(session, operationToken).ConfigureAwait(false);
+                read = await ReadQuotaAsync(session, operationToken);
             }
 
             bool accountUpdated = Volatile.Read(ref accountUpdatedSignal) != 0;
@@ -450,7 +443,7 @@ public sealed class CodexQuotaService {
                     "account-type-invalid",
                     operationToken,
                     retryAtUtc: null
-                ).ConfigureAwait(false);
+                );
             }
 
             string? rateAccountId = ReadOptionalString(read.RateLimits, "accountId");
@@ -464,7 +457,7 @@ public sealed class CodexQuotaService {
                     "account-identity-conflict",
                     operationToken,
                     retryAtUtc: null
-                ).ConfigureAwait(false);
+                );
             }
 
             bool identityMatches = IsIdentityMatch(profile, rateAccountId ?? read.Account.AccountId, read.Account.Email);
@@ -475,9 +468,9 @@ public sealed class CodexQuotaService {
                     rateAccountId ?? read.Account.AccountId,
                     read.Account.Email,
                     operationToken
-                ).ConfigureAwait(false);
+                );
                 if (profile is null) {
-                    return await GetViewAsync(accountId, operationToken).ConfigureAwait(false);
+                    return await GetViewAsync(accountId, operationToken);
                 }
 
                 previous = null;
@@ -489,7 +482,7 @@ public sealed class CodexQuotaService {
                     "account-identity-unconfirmed",
                     operationToken,
                     retryAtUtc: null
-                ).ConfigureAwait(false);
+                );
             }
 
             QuotaParseResult parsed = parser.Parse(read.RateLimits);
@@ -502,7 +495,7 @@ public sealed class CodexQuotaService {
                     operationToken,
                     parsed.MissingWindows,
                     NextRetryAt(failureCount + 1, null)
-                ).ConfigureAwait(false);
+                );
             }
 
             bool hasStandardWindows = parsed.FiveHour is not null && parsed.Weekly is not null;
@@ -512,13 +505,12 @@ public sealed class CodexQuotaService {
             }
 
             IAccountCatalogRepository.Snapshot finalCatalog = await catalogRepository
-                .LoadAsync(operationToken)
-                .ConfigureAwait(false);
+                .LoadAsync(operationToken);
             CodexAccountProfile? currentProfile = finalCatalog.Accounts.FirstOrDefault(account => account.AccountId == accountId);
             if (currentProfile is null
                 || currentProfile.ProfileRevision != profile.ProfileRevision
                 || !string.Equals(currentProfile.IdentityFingerprint, profile.IdentityFingerprint, StringComparison.Ordinal)) {
-                return await GetViewAsync(accountId, operationToken).ConfigureAwait(false);
+                return await GetViewAsync(accountId, operationToken);
             }
 
             QuotaSnapshotRecord successful = new(
@@ -535,8 +527,7 @@ public sealed class CodexQuotaService {
                 new QuotaRefreshAttempt(QuotaRefreshStatus.Unknown, clock.UtcNow, null, 0, null, [])
             );
             IQuotaSnapshotRepository.SaveResult saved = await snapshotRepository
-                .SaveAsync(successful, currentStored.Sha256, operationToken)
-                .ConfigureAwait(false);
+                .SaveAsync(successful, currentStored.Sha256, operationToken);
             if (!saved.Saved) {
                 if (afterReset) {
                     return new QuotaSnapshotView(
@@ -544,14 +535,14 @@ public sealed class CodexQuotaService {
                         previous?.LastSuccessfulSnapshot is not null, "重置後額度刷新失敗。"
                     );
                 }
-                return await GetViewAsync(accountId, operationToken).ConfigureAwait(false);
+                return await GetViewAsync(accountId, operationToken);
             }
 
             StateChanged?.Invoke(this, EventArgs.Empty);
-            AppSettings settings = await ReadSettingsAsync(operationToken).ConfigureAwait(false);
+            AppSettings settings = await ReadSettingsAsync(operationToken);
             return CreateView(accountId, successful, settings.QuotaRefreshIntervalMinutes, false);
         } catch (OperationCanceledException) when (operationToken.IsCancellationRequested) {
-            await TrySaveCanceledAsync(currentStored).ConfigureAwait(false);
+            await TrySaveCanceledAsync(currentStored);
             throw;
         } catch (CodexAppServerRpcException failure) when (failure.IsUnauthorized) {
             return await SaveFailureAsync(
@@ -561,7 +552,7 @@ public sealed class CodexQuotaService {
                 "authentication-expired",
                 CancellationToken.None,
                 retryAtUtc: null
-            ).ConfigureAwait(false);
+            );
         } catch (Exception failure) {
             TimeSpan? retryAfter = failure is CodexAppServerRpcException { IsRateLimited: true } rateLimited
                 ? rateLimited.RetryAfter
@@ -573,7 +564,7 @@ public sealed class CodexQuotaService {
                 ClassifyFailure(failure),
                 CancellationToken.None,
                 retryAtUtc: NextRetryAt(failureCount + 1, retryAfter)
-            ).ConfigureAwait(false);
+            );
         }
     }
 
@@ -608,8 +599,7 @@ public sealed class CodexQuotaService {
 
         accounts[profileIndex] = updated;
         IAccountCatalogRepository.SaveResult save = await catalogRepository
-            .SaveAsync(accounts, expectedCatalog.Sha256, cancellationToken)
-            .ConfigureAwait(false);
+            .SaveAsync(accounts, expectedCatalog.Sha256, cancellationToken);
         if (!save.Saved) {
             return null;
         }
@@ -625,11 +615,11 @@ public sealed class CodexQuotaService {
         CodexAccountRead account = await ReadWithTimeoutAsync(
             token => session.ReadAccountAsync(refreshToken: true, token),
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         JsonElement rateLimits = await ReadWithTimeoutAsync(
             session.ReadRateLimitsAsync,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         return new QuotaReadResult(account, rateLimits);
     }
 
@@ -640,7 +630,7 @@ public sealed class CodexQuotaService {
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(RequestTimeout);
         try {
-            return await read(timeout.Token).ConfigureAwait(false);
+            return await read(timeout.Token);
         } catch (OperationCanceledException) when (timeout.IsCancellationRequested
             && !cancellationToken.IsCancellationRequested) {
             throw new TimeoutException("Codex quota request timed out.");
@@ -655,8 +645,7 @@ public sealed class CodexQuotaService {
     ) {
         try {
             await foreach (CodexAppServerNotification notification in session
-                .ReadNotificationsAsync(cancellationToken)
-                .ConfigureAwait(false)) {
+                .ReadNotificationsAsync(cancellationToken)) {
                 if (notification.Method is "account/updated" or "account/rateLimits/updated") {
                     if (notification.Method == "account/updated") {
                         accountUpdatedSignal();
@@ -711,8 +700,7 @@ public sealed class CodexQuotaService {
         IQuotaSnapshotRepository.SaveResult save;
         try {
             save = await snapshotRepository
-                .SaveAsync(failed, stored.Sha256, cancellationToken)
-                .ConfigureAwait(false);
+                .SaveAsync(failed, stored.Sha256, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -724,10 +712,10 @@ public sealed class CodexQuotaService {
             // 重置後的刷新不可回讀舊快照，否則可能以舊的 Fresh 誤判刷新成功。
             return afterReset
                 ? CreateUnsavedFailureView(profile.AccountId, current, status)
-                : await GetViewAsync(profile.AccountId, cancellationToken).ConfigureAwait(false);
+                : await GetViewAsync(profile.AccountId, cancellationToken);
         }
 
-        int interval = (await ReadSettingsAsync(cancellationToken).ConfigureAwait(false)).QuotaRefreshIntervalMinutes;
+        int interval = (await ReadSettingsAsync(cancellationToken)).QuotaRefreshIntervalMinutes;
         return CreateView(profile.AccountId, failed, interval, false);
     }
 
@@ -758,7 +746,7 @@ public sealed class CodexQuotaService {
                     []
                 )
             };
-            _ = await snapshotRepository.SaveAsync(canceled, stored.Sha256, CancellationToken.None).ConfigureAwait(false);
+            _ = await snapshotRepository.SaveAsync(canceled, stored.Sha256, CancellationToken.None);
         } catch (Exception) {
         }
     }
@@ -862,7 +850,7 @@ public sealed class CodexQuotaService {
 
     private async Task<AppSettings> ReadSettingsAsync(CancellationToken cancellationToken) {
         try {
-            return (await settingsRepository.LoadAsync(cancellationToken).ConfigureAwait(false)).Settings;
+            return (await settingsRepository.LoadAsync(cancellationToken)).Settings;
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {

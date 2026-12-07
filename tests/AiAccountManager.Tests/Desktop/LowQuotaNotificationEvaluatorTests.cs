@@ -1,3 +1,4 @@
+using CloudyWing.AiAccountManager.Application.Agy;
 using CloudyWing.AiAccountManager.Application.Notifications;
 using NUnit.Framework;
 
@@ -111,6 +112,91 @@ public sealed class LowQuotaNotificationEvaluatorTests {
     }
 
     [Test]
+    public async Task EvaluateAsync_AgyLowQuota_SendsAntigravityMessageOnceThenDeduplicates() {
+        FakeSink sink = new();
+        FakeStore store = new();
+        LowQuotaNotificationEvaluator evaluator = new(sink, store);
+        DateTimeOffset reset = new(2026, 12, 5, 20, 35, 58, TimeSpan.Zero);
+        NotificationSnapshot low = AgySnapshot("Gemini Models", 15, reset);
+
+        IReadOnlyList<NotificationDecision> first = await evaluator.EvaluateAsync([low], true, 20, CancellationToken.None);
+        IReadOnlyList<NotificationDecision> second = await evaluator.EvaluateAsync([low], true, 20, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(sink.Messages, Has.Count.EqualTo(1));
+            Assert.That(sink.Messages[0].Provider, Is.EqualTo("agy"));
+            Assert.That(sink.Messages[0].Message, Is.EqualTo("Antigravity Gemini Models 5 小時額度剩 15%"));
+            Assert.That(sink.Messages[0].Message, Does.Not.StartWith("Claude"));
+            Assert.That(sink.Messages[0].Message, Does.Not.Contain("建議切換"));
+            Assert.That(first.Single().Outcome, Is.EqualTo(NotificationDecisionOutcome.Sent));
+            Assert.That(second.Single().Outcome, Is.EqualTo(NotificationDecisionOutcome.Deduplicated));
+            Assert.That(store.Keys, Has.Count.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task EvaluateAsync_AgyTwoGroupsWithSameWindowAndReset_TrackedIndependently() {
+        FakeSink sink = new();
+        LowQuotaNotificationEvaluator evaluator = new(sink, new FakeStore());
+        DateTimeOffset reset = new(2026, 12, 5, 20, 35, 58, TimeSpan.Zero);
+        NotificationSnapshot gemini = AgySnapshot("Gemini Models", 10, reset);
+        NotificationSnapshot claudeAndGpt = AgySnapshot("Claude and GPT models", 15, reset);
+
+        IReadOnlyList<NotificationDecision> first = await evaluator.EvaluateAsync([gemini, claudeAndGpt], true, 20, CancellationToken.None);
+        IReadOnlyList<NotificationDecision> second = await evaluator.EvaluateAsync([gemini, claudeAndGpt], true, 20, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(first, Has.Count.EqualTo(2));
+            Assert.That(first.Count(decision => decision.Outcome == NotificationDecisionOutcome.Superseded), Is.EqualTo(1));
+            Assert.That(second.Count(decision => decision.Outcome == NotificationDecisionOutcome.Deduplicated), Is.EqualTo(1));
+            Assert.That(sink.Messages.Select(request => request.Message), Is.EqualTo(new[] {
+                "Antigravity Gemini Models 5 小時額度剩 10%",
+                "Antigravity Claude and GPT models 5 小時額度剩 15%"
+            }));
+        }
+    }
+
+    [Test]
+    public async Task EvaluateAsync_AgyFullWindowWithoutReset_RearmsNotification() {
+        FakeSink sink = new();
+        LowQuotaNotificationEvaluator evaluator = new(sink, new FakeStore());
+
+        await evaluator.EvaluateAsync([AgySnapshot("Gemini Models", 15, null)], true, 20, CancellationToken.None);
+        await evaluator.EvaluateAsync([AgySnapshot("Gemini Models", 100, null)], true, 20, CancellationToken.None);
+        await evaluator.EvaluateAsync([AgySnapshot("Gemini Models", 15, null)], true, 20, CancellationToken.None);
+
+        Assert.That(sink.Messages, Has.Count.EqualTo(2));
+    }
+
+    [Test]
+    public async Task EvaluateAsync_TiesAcrossProviders_OrdersCodexThenClaudeThenAgy() {
+        FakeSink sink = new();
+        LowQuotaNotificationEvaluator evaluator = new(sink, new FakeStore());
+        Guid id = Guid.NewGuid();
+        NotificationSnapshot agy = AgySnapshot("Gemini Models", 10, null);
+        NotificationSnapshot claude = new("claude", id, null, [new("five-hour", "5 小時", 10, null)]);
+        NotificationSnapshot codex = new("codex", id, null, [new("five-hour", "5 小時", 10, null)]);
+
+        await evaluator.EvaluateAsync([agy, claude, codex], true, 20, CancellationToken.None);
+        await evaluator.EvaluateAsync([agy, claude, codex], true, 20, CancellationToken.None);
+        await evaluator.EvaluateAsync([agy, claude, codex], true, 20, CancellationToken.None);
+
+        Assert.That(sink.Messages.Select(request => request.Provider), Is.EqualTo(new[] { "codex", "claude", "agy" }));
+    }
+
+    [Test]
+    public async Task EvaluateAsync_AgyKeyFormat_KeepsExistingCycleKeyShape() {
+        FakeStore store = new();
+        LowQuotaNotificationEvaluator evaluator = new(new FakeSink(), store);
+        DateTimeOffset reset = new(2026, 12, 5, 20, 35, 58, TimeSpan.Zero);
+
+        await evaluator.EvaluateAsync([AgySnapshot("Gemini Models", 15, reset)], true, 20, CancellationToken.None);
+
+        string expected = NotificationCycleKey.Create("agy", AgyNotificationAccountId.ForGroup("Gemini Models"), "five-hour", reset);
+        Assert.That(store.Keys, Is.EqualTo(new[] { expected }));
+    }
+
+    [Test]
     public async Task EvaluateAsync_LowestAlreadySent_SelectsNextCandidate() {
         FakeSink sink = new();
         LowQuotaNotificationEvaluator evaluator = new(sink, new FakeStore());
@@ -193,6 +279,18 @@ public sealed class LowQuotaNotificationEvaluatorTests {
 
     private static NotificationSnapshot Snapshot(Guid id, decimal? remaining, DateTimeOffset? reset, string? recommendation = null) {
         return new("codex", id, recommendation, [new("five-hour", "5 小時", remaining, reset)]);
+    }
+
+    private static NotificationSnapshot AgySnapshot(string groupName, decimal? fiveHourRemaining, DateTimeOffset? fiveHourReset) {
+        return new(
+            "agy",
+            AgyNotificationAccountId.ForGroup(groupName),
+            null,
+            [
+                new("five-hour", $"{groupName} 5 小時", fiveHourRemaining, fiveHourReset),
+                new("weekly", $"{groupName} 每週", 100m, null)
+            ]
+        );
     }
 
     private sealed class FakeSink : INotificationSink {

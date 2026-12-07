@@ -28,8 +28,7 @@ internal sealed class ClaudeDesktopIdentityReader {
         CancellationToken cancellationToken
     ) {
         IClaudeDesktopProfileStore.ReadResult readResult = await profileStore
-            .ReadCurrentAsync(installation, cancellationToken)
-            .ConfigureAwait(false);
+            .ReadCurrentAsync(installation, cancellationToken);
 
         Result CreateResult(
             ClaudeAccountService.IdentityStatus status,
@@ -88,8 +87,7 @@ internal sealed class ClaudeDesktopIdentityReader {
             IClaudeOAuthClient.ProfileResult profileResult;
             try {
                 profileResult = await oauthClient
-                    .GetProfileAsync(tokenCandidate.AccessToken, cancellationToken)
-                    .ConfigureAwait(false);
+                    .GetProfileAsync(tokenCandidate.AccessToken, cancellationToken);
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 throw;
             } catch (Exception) {
@@ -138,7 +136,7 @@ internal sealed class ClaudeDesktopIdentityReader {
                     profileResult.AccountUuid,
                     profileResult.OrganizationUuid,
                     cancellationToken
-                ).ConfigureAwait(false);
+                );
                 verifiedCandidates.Add(identityKey, new(
                     profileResult.AccountUuid,
                     profileResult.OrganizationUuid,
@@ -231,8 +229,7 @@ internal sealed class ClaudeDesktopIdentityReader {
         )) {
             ClaudeAccountProfile.DesktopSnapshot? snapshot = null;
             try {
-                snapshot = await accountRepository.LoadDesktopSnapshotAsync(profile.ProfileId, cancellationToken)
-                    .ConfigureAwait(false);
+                snapshot = await accountRepository.LoadDesktopSnapshotAsync(profile.ProfileId, cancellationToken);
                 if (snapshot is null || !SnapshotHasTrustedProvenance(snapshot)
                     || snapshot.RootBinding is not ClaudeDesktopRootBinding binding
                     || profile.BindingId != binding.Source.BindingId

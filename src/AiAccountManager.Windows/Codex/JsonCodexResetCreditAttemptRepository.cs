@@ -17,38 +17,38 @@ public sealed class JsonCodexResetCreditAttemptRepository : ICodexResetCreditAtt
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<CodexResetCreditAttempt>> LoadAsync(CancellationToken cancellationToken) {
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try { return (await ReadAsync(cancellationToken).ConfigureAwait(false)).Items; }
+        await gate.WaitAsync(cancellationToken);
+        try { return (await ReadAsync(cancellationToken)).Items; }
         finally { gate.Release(); }
     }
 
     /// <inheritdoc />
     public async Task<bool> TryBeginAsync(CodexResetCreditAttempt attempt, CancellationToken cancellationToken) {
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         try {
-            (List<CodexResetCreditAttempt> items, string? hash) = await ReadAsync(cancellationToken).ConfigureAwait(false);
+            (List<CodexResetCreditAttempt> items, string? hash) = await ReadAsync(cancellationToken);
             if (items.Any(item => item.AccountId == attempt.AccountId && item.CreditId == attempt.CreditId)) { return false; }
             items.Add(attempt);
-            await WriteAsync(items, hash, cancellationToken).ConfigureAwait(false);
+            await WriteAsync(items, hash, cancellationToken);
             return true;
         } finally { gate.Release(); }
     }
 
     /// <inheritdoc />
     public async Task CompleteAsync(CodexResetCreditAttempt attempt, CancellationToken cancellationToken) {
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         try {
-            (List<CodexResetCreditAttempt> items, string? hash) = await ReadAsync(cancellationToken).ConfigureAwait(false);
+            (List<CodexResetCreditAttempt> items, string? hash) = await ReadAsync(cancellationToken);
             int index = items.FindIndex(item => item.AccountId == attempt.AccountId && item.CreditId == attempt.CreditId
                 && item.IdempotencyKey == attempt.IdempotencyKey);
             if (index < 0) { throw new InvalidDataException("找不到用券嘗試紀錄。"); }
             items[index] = attempt;
-            await WriteAsync(items, hash, cancellationToken).ConfigureAwait(false);
+            await WriteAsync(items, hash, cancellationToken);
         } finally { gate.Release(); }
     }
 
     private async Task<(List<CodexResetCreditAttempt> Items, string? Hash)> ReadAsync(CancellationToken token) {
-        AtomicJsonFileStore.ReadResult file = await store.ReadAsync(FilePath, token).ConfigureAwait(false);
+        AtomicJsonFileStore.ReadResult file = await store.ReadAsync(FilePath, token);
         if (!file.Exists) { return ([], null); }
         Document? document = JsonSerializer.Deserialize<Document>(file.Content, JsonOptions);
         if (document?.SchemaVersion != 1 || document.Attempts is null
@@ -62,7 +62,7 @@ public sealed class JsonCodexResetCreditAttemptRepository : ICodexResetCreditAtt
 
     private async Task WriteAsync(List<CodexResetCreditAttempt> items, string? hash, CancellationToken token) {
         byte[] content = JsonSerializer.SerializeToUtf8Bytes(new Document(1, items), JsonOptions);
-        AtomicJsonFileStore.WriteResult result = await store.WriteAsync(FilePath, hash, content, _ => true, token).ConfigureAwait(false);
+        AtomicJsonFileStore.WriteResult result = await store.WriteAsync(FilePath, hash, content, _ => true, token);
         if (!result.Saved) { throw new IOException("自動使用紀錄已變更，無法保存。"); }
     }
 

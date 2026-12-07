@@ -222,7 +222,7 @@ public sealed class WindowsClaudeDesktopInstallationLocator : IClaudeDesktopInst
             return Failure("observation-not-current");
         }
 
-        return await ResolveSourceAsync(observation, null, cancellationToken).ConfigureAwait(false);
+        return await ResolveSourceAsync(observation, null, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -278,7 +278,7 @@ public sealed class WindowsClaudeDesktopInstallationLocator : IClaudeDesktopInst
             IClaudeDesktopRootProbe.IRootCandidate root = scan.Candidates[0];
             root.VerifyUnchanged();
             IClaudeDesktopInstallationLocator.Installation installation = CreateInstallation(source, binding);
-            if (await processController.GetStatusAsync(installation, cancellationToken).ConfigureAwait(false)
+            if (await processController.GetStatusAsync(installation, cancellationToken)
                 != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
                 return Failure("desktop-not-stopped");
             }
@@ -288,7 +288,7 @@ public sealed class WindowsClaudeDesktopInstallationLocator : IClaudeDesktopInst
                     return Failure("binding-invalid");
                 }
 
-                string digest = await readKeyDigest(installation, cancellationToken).ConfigureAwait(false);
+                string digest = await readKeyDigest(installation, cancellationToken);
                 if (!string.Equals(digest, binding.LocalStateEncryptedKeySha256, StringComparison.OrdinalIgnoreCase)) {
                     return Failure("local-state-changed");
                 }
@@ -320,7 +320,7 @@ public sealed class WindowsClaudeDesktopInstallationLocator : IClaudeDesktopInst
                 installation = installation with { Observation = resolvedSource };
             }
 
-            if (await processController.GetStatusAsync(installation, cancellationToken).ConfigureAwait(false)
+            if (await processController.GetStatusAsync(installation, cancellationToken)
                 != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
                 return Failure("source-changed");
             }

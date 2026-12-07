@@ -17,7 +17,7 @@ public sealed class WindowsCodexResetNewsClient : ICodexResetNewsClient, IDispos
     public async Task<ICodexResetNewsClient.Result> GetAsync(CancellationToken cancellationToken) {
         using HttpResponseMessage response = await httpClient.GetAsync(
             "https://codex-resets.com/api/v1/status", HttpCompletionOption.ResponseHeadersRead, cancellationToken
-        ).ConfigureAwait(false);
+        );
         if (response.StatusCode == HttpStatusCode.TooManyRequests) {
             DateTimeOffset? retry = response.Headers.RetryAfter?.Date;
             if (response.Headers.RetryAfter?.Delta is TimeSpan delay && delay >= TimeSpan.Zero) {
@@ -28,8 +28,8 @@ public sealed class WindowsCodexResetNewsClient : ICodexResetNewsClient, IDispos
         if (!response.IsSuccessStatusCode) {
             return new(null, false, null);
         }
-        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using JsonDocument json = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using JsonDocument json = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
         return new(json.RootElement.Clone(), false, null);
     }
 

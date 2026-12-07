@@ -44,8 +44,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
     /// <inheritdoc />
     public async Task<IClaudeAccountRepository.Snapshot> LoadProfilesAsync(CancellationToken cancellationToken) {
         AtomicJsonFileStore.ReadResult file = await fileStore
-            .ReadAsync(CatalogRelativePath, cancellationToken)
-            .ConfigureAwait(false);
+            .ReadAsync(CatalogRelativePath, cancellationToken);
         if (!file.Exists) {
             return new IClaudeAccountRepository.Snapshot([], "");
         }
@@ -73,15 +72,14 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
         CancellationToken cancellationToken
     ) {
         ValidateProfileId(profileId);
-        IClaudeAccountRepository.Snapshot catalog = await LoadProfilesAsync(cancellationToken).ConfigureAwait(false);
+        IClaudeAccountRepository.Snapshot catalog = await LoadProfilesAsync(cancellationToken);
         ClaudeAccountProfile? profile = catalog.Profiles.FirstOrDefault(item => item.ProfileId == profileId);
         if (profile is null) {
             return null;
         }
 
         string relativePath = GetSnapshotRelativePath(profile.ProfileId, profile.ProfileRevision);
-        AtomicJsonFileStore.ReadResult file = await fileStore.ReadAsync(relativePath, cancellationToken)
-            .ConfigureAwait(false);
+        AtomicJsonFileStore.ReadResult file = await fileStore.ReadAsync(relativePath, cancellationToken);
         if (!file.Exists) {
             throw new InvalidDataException("A Claude profile snapshot referenced by the catalog is missing.");
         }
@@ -112,7 +110,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             throw new ArgumentException("The Claude profile and Desktop snapshot binding do not match.", nameof(desktopSnapshot));
         }
 
-        IClaudeAccountRepository.Snapshot current = await LoadProfilesAsync(cancellationToken).ConfigureAwait(false);
+        IClaudeAccountRepository.Snapshot current = await LoadProfilesAsync(cancellationToken);
         if (!string.Equals(current.Sha256, expectedSha256, StringComparison.OrdinalIgnoreCase)) {
             return new IClaudeAccountRepository.SaveResult(false, null, true);
         }
@@ -142,7 +140,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
                 profile,
                 desktopSnapshot,
                 cancellationToken
-            ).ConfigureAwait(false);
+            );
         } finally {
             CryptographicOperations.ZeroMemory(snapshotContent);
         }
@@ -157,7 +155,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             catalogContent,
             IsValidCatalogContent,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         if (!write.Saved) {
             return new IClaudeAccountRepository.SaveResult(false, null, true);
         }
@@ -178,7 +176,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             throw new ArgumentException("The Claude profile catalog hash is invalid.", nameof(expectedSha256));
         }
 
-        IClaudeAccountRepository.Snapshot current = await LoadProfilesAsync(cancellationToken).ConfigureAwait(false);
+        IClaudeAccountRepository.Snapshot current = await LoadProfilesAsync(cancellationToken);
         if (!string.Equals(current.Sha256, expectedSha256, StringComparison.OrdinalIgnoreCase)) {
             return new IClaudeAccountRepository.SaveResult(false, null, true);
         }
@@ -205,7 +203,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             catalogContent,
             IsValidCatalogContent,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         if (!write.Saved) {
             return new IClaudeAccountRepository.SaveResult(false, null, true);
         }
@@ -221,8 +219,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
     /// <inheritdoc />
     public async Task<ClaudeSwitchTransaction?> LoadSwitchTransactionAsync(CancellationToken cancellationToken) {
         AtomicJsonFileStore.ReadResult file = await fileStore
-            .ReadAsync(TransactionRelativePath, cancellationToken)
-            .ConfigureAwait(false);
+            .ReadAsync(TransactionRelativePath, cancellationToken);
         if (!file.Exists) {
             return null;
         }
@@ -245,8 +242,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
         }
 
         AtomicJsonFileStore.ReadResult existing = await fileStore
-            .ReadAsync(TransactionRelativePath, cancellationToken)
-            .ConfigureAwait(false);
+            .ReadAsync(TransactionRelativePath, cancellationToken);
         if (existing.Exists) {
             ClaudeSwitchTransaction current = ReadJournal(existing.Content);
             bool terminal = current.CurrentStage is ClaudeSwitchTransaction.Stage.Committed
@@ -277,7 +273,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             content,
             IsValidJournalContent,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         if (!write.Saved) {
             throw new IOException("Claude switch journal changed while it was being updated.");
         }
@@ -299,8 +295,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
         ClaudeAccountProfile.DesktopSnapshot snapshot,
         CancellationToken cancellationToken
     ) {
-        AtomicJsonFileStore.ReadResult existing = await fileStore.ReadAsync(relativePath, cancellationToken)
-            .ConfigureAwait(false);
+        AtomicJsonFileStore.ReadResult existing = await fileStore.ReadAsync(relativePath, cancellationToken);
         if (existing.Exists) {
             ClaudeAccountProfile.DesktopSnapshot existingSnapshot = ReadSnapshot(existing.Content, profile);
             try {
@@ -326,7 +321,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             content,
             IsValidSnapshotDocument,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         if (!write.Saved) {
             throw new IOException("A Claude profile snapshot revision could not be created.");
         }

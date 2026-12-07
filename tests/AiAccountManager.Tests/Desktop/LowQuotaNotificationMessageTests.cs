@@ -23,6 +23,17 @@ public sealed class LowQuotaNotificationMessageTests {
     }
 
     [Test]
+    public void Compose_Agy_UsesAntigravityDisplayName() {
+        string message = LowQuotaNotificationMessage.Compose("agy", "Gemini Models 5 小時", 15m, null);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(message, Is.EqualTo("Antigravity Gemini Models 5 小時額度剩 15%"));
+            Assert.That(message, Does.Not.StartWith("Claude"));
+            Assert.That(message, Does.Not.Contain("建議切換"));
+        }
+    }
+
+    [Test]
     public void Compose_FractionalPercent_UsesInvariantCulture() {
         CultureInfo original = CultureInfo.CurrentCulture;
         CultureInfo.CurrentCulture = new CultureInfo("de-DE");

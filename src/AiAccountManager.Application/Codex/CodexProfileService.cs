@@ -66,19 +66,17 @@ public sealed class CodexProfileService {
     /// <returns>保存的帳號資料。</returns>
     /// <exception cref="CodexProfileOperationException">登入、身分確認、保存或清理失敗。</exception>
     public async Task<CodexAccountProfile> AddAsync(string? alias, CancellationToken cancellationToken) {
-        await RetryPendingAddCleanupsAsync(cancellationToken).ConfigureAwait(false);
+        await RetryPendingAddCleanupsAsync(cancellationToken);
 
         Guid accountId = Guid.NewGuid();
         Guid transactionId = Guid.NewGuid();
         await using IOperationLease operationLease = await operationCoordinator
-            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken)
-            .ConfigureAwait(false);
+            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken);
         using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operationLease.CancellationToken);
         cancellationToken = operationCancellation.Token;
 
         IAccountCatalogRepository.Snapshot catalog = await catalogRepository
-            .LoadAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .LoadAsync(cancellationToken);
         CodexProfileTransaction transaction = CreateTransaction(
             transactionId,
             accountId,
@@ -86,7 +84,7 @@ public sealed class CodexProfileService {
             "started",
             catalog.Sha256
         );
-        await profileStorage.SaveTransactionAsync(transaction, cancellationToken).ConfigureAwait(false);
+        await profileStorage.SaveTransactionAsync(transaction, cancellationToken);
 
         bool homeCreationAttempted = false;
         bool catalogCommitted = false;
@@ -96,31 +94,29 @@ public sealed class CodexProfileService {
         ICodexAppServerSession? session = null;
         try {
             homeCreationAttempted = true;
-            await profileStorage.CreateHomeAsync(accountId, cancellationToken).ConfigureAwait(false);
-            transaction = await SaveStageAsync(transaction, "home-created", cancellationToken).ConfigureAwait(false);
+            await profileStorage.CreateHomeAsync(accountId, cancellationToken);
+            transaction = await SaveStageAsync(transaction, "home-created", cancellationToken);
 
-            session = await sessionFactory.CreateAsync(accountId, 1, cancellationToken).ConfigureAwait(false);
-            await session.InitializeAsync(cancellationToken).ConfigureAwait(false);
-            CodexLoginStart login = await session.StartChatGptLoginAsync(cancellationToken).ConfigureAwait(false);
+            session = await sessionFactory.CreateAsync(accountId, 1, cancellationToken);
+            await session.InitializeAsync(cancellationToken);
+            CodexLoginStart login = await session.StartChatGptLoginAsync(cancellationToken);
             loginId = login.LoginId;
             loginStarted = true;
-            await browserLauncher.OpenAsync(login.AuthUrl, cancellationToken).ConfigureAwait(false);
+            await browserLauncher.OpenAsync(login.AuthUrl, cancellationToken);
 
             CodexLoginCompletion completion = await session
-                .WaitForLoginCompletionAsync(login.LoginId, LoginTimeout, cancellationToken)
-                .ConfigureAwait(false);
+                .WaitForLoginCompletionAsync(login.LoginId, LoginTimeout, cancellationToken);
             loginCompleted = completion.Succeeded;
             if (!completion.Succeeded) {
                 throw new CodexProfileOperationException("Codex 登入未完成，帳號沒有保存，請重試。", null);
             }
 
-            CodexAccountRead account = await session.ReadAccountAsync(refreshToken: true, cancellationToken)
-                .ConfigureAwait(false);
+            CodexAccountRead account = await session.ReadAccountAsync(refreshToken: true, cancellationToken);
             if (!string.Equals(account.AccountType, "chatgpt", StringComparison.Ordinal)) {
                 throw new CodexProfileOperationException("Codex 回傳的帳號類型不是 ChatGPT，帳號沒有保存。", null);
             }
 
-            JsonElement rateLimits = await session.ReadRateLimitsAsync(cancellationToken).ConfigureAwait(false);
+            JsonElement rateLimits = await session.ReadRateLimitsAsync(cancellationToken);
             string? rateLimitAccountId = ReadOptionalString(rateLimits, "accountId");
             if (account.AccountId is not null
                 && rateLimitAccountId is not null
@@ -133,7 +129,7 @@ public sealed class CodexProfileService {
                 throw new CodexProfileOperationException("Codex 沒有提供可確認的帳號身分，帳號沒有保存。", null);
             }
 
-            if (await profileStorage.RemoveUnexpectedAuthFileAsync(accountId, cancellationToken).ConfigureAwait(false)) {
+            if (await profileStorage.RemoveUnexpectedAuthFileAsync(accountId, cancellationToken)) {
                 throw new CodexProfileOperationException(
                     "登入資料處理失敗，帳號未保存，請重試。",
                     null
@@ -159,11 +155,9 @@ public sealed class CodexProfileService {
                     : identityFingerprinter.CreateFingerprint(null, account.Email, "chatgpt")
             );
 
-            transaction = await SaveStageAsync(transaction, "identity-confirmed", cancellationToken)
-                .ConfigureAwait(false);
+            transaction = await SaveStageAsync(transaction, "identity-confirmed", cancellationToken);
             IAccountCatalogRepository.SaveResult save = await catalogRepository
-                .SaveAsync(catalog.Accounts.Append(profile).ToArray(), catalog.Sha256, cancellationToken)
-                .ConfigureAwait(false);
+                .SaveAsync(catalog.Accounts.Append(profile).ToArray(), catalog.Sha256, cancellationToken);
             if (!save.Saved || save.Snapshot is null) {
                 throw new CodexProfileOperationException(
                     save.Conflict
@@ -174,9 +168,8 @@ public sealed class CodexProfileService {
             }
 
             catalogCommitted = true;
-            transaction = await SaveStageAsync(transaction, "catalog-committed", CancellationToken.None)
-                .ConfigureAwait(false);
-            await profileStorage.DeleteTransactionAsync(transaction.TransactionId, CancellationToken.None).ConfigureAwait(false);
+            transaction = await SaveStageAsync(transaction, "catalog-committed", CancellationToken.None);
+            await profileStorage.DeleteTransactionAsync(transaction.TransactionId, CancellationToken.None);
             StateChanged?.Invoke(this, EventArgs.Empty);
             return profile;
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
@@ -188,7 +181,7 @@ public sealed class CodexProfileService {
                 loginCompleted,
                 loginId,
                 session
-            ).ConfigureAwait(false);
+            );
             if (cleanupFailure is not null) {
                 throw new CodexProfileOperationException(
                     "Codex 登入已取消，帳號未保存，請重新載入後重試。",
@@ -206,7 +199,7 @@ public sealed class CodexProfileService {
                 loginCompleted,
                 loginId,
                 session
-            ).ConfigureAwait(false);
+            );
             if (cleanupFailure is not null) {
                 throw new CodexProfileOperationException(
                     failure.Message,
@@ -231,11 +224,11 @@ public sealed class CodexProfileService {
                 loginCompleted,
                 loginId,
                 session
-            ).ConfigureAwait(false);
+            );
             throw new CodexProfileOperationException(GetAddFailureMessage(failure), cleanupFailure ?? failure);
         } finally {
             if (session is not null) {
-                await session.DisposeAsync().ConfigureAwait(false);
+                await session.DisposeAsync();
             }
         }
     }
@@ -263,13 +256,11 @@ public sealed class CodexProfileService {
         CancellationToken cancellationToken
     ) {
         await using IOperationLease operationLease = await operationCoordinator
-            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken)
-            .ConfigureAwait(false);
+            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken);
         using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operationLease.CancellationToken);
         cancellationToken = operationCancellation.Token;
         IAccountCatalogRepository.Snapshot catalog = await catalogRepository
-            .LoadAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .LoadAsync(cancellationToken);
         int index = FindAccountIndex(catalog.Accounts, accountId);
         if (index < 0) {
             throw new CodexProfileOperationException("找不到要修改的 Codex 帳號。", null);
@@ -282,8 +273,7 @@ public sealed class CodexProfileService {
         CodexAccountProfile[] accounts = catalog.Accounts.ToArray();
         accounts[index] = updated;
         IAccountCatalogRepository.SaveResult save = await catalogRepository
-            .SaveAsync(accounts, catalog.Sha256, cancellationToken)
-            .ConfigureAwait(false);
+            .SaveAsync(accounts, catalog.Sha256, cancellationToken);
         if (!save.Saved) {
             throw new CodexProfileOperationException(
                 save.Conflict
@@ -316,16 +306,14 @@ public sealed class CodexProfileService {
         }
 
         await using IOperationLease operationLease = await operationCoordinator
-            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken)
-            .ConfigureAwait(false);
+            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken);
         using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             operationLease.CancellationToken
         );
         CancellationToken operationToken = operationCancellation.Token;
         IAccountCatalogRepository.Snapshot catalog = await catalogRepository
-            .LoadAsync(operationToken)
-            .ConfigureAwait(false);
+            .LoadAsync(operationToken);
         int sourceIndex = FindAccountIndex(catalog.Accounts, accountId);
         if (sourceIndex < 0) {
             throw new CodexProfileOperationException("找不到要移動的 Codex 帳號；清單沒有變更，請重新載入。", null);
@@ -340,8 +328,7 @@ public sealed class CodexProfileService {
         (reorderedAccounts[sourceIndex], reorderedAccounts[targetIndex]) =
             (reorderedAccounts[targetIndex], reorderedAccounts[sourceIndex]);
         IAccountCatalogRepository.SaveResult save = await catalogRepository
-            .SaveAsync(reorderedAccounts, catalog.Sha256, operationToken)
-            .ConfigureAwait(false);
+            .SaveAsync(reorderedAccounts, catalog.Sha256, operationToken);
         if (!save.Saved || save.Snapshot is null) {
             throw new CodexProfileOperationException(
                 save.Conflict
@@ -364,17 +351,14 @@ public sealed class CodexProfileService {
     public async Task RemoveAsync(Guid accountId, CancellationToken cancellationToken) {
         quotaService?.CancelRefresh(accountId);
         await using IOperationLease operationLease = await operationCoordinator
-            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken)
-            .ConfigureAwait(false);
+            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken);
         using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operationLease.CancellationToken);
         cancellationToken = operationCancellation.Token;
         IAccountCatalogRepository.Snapshot catalog = await catalogRepository
-            .LoadAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .LoadAsync(cancellationToken);
         CodexAccountProfile? profile = catalog.Accounts.FirstOrDefault(account => account.AccountId == accountId);
         CodexProfileTransaction? pendingRemoval = await profileStorage
-            .LoadPendingRemovalTransactionAsync(accountId, cancellationToken)
-            .ConfigureAwait(false);
+            .LoadPendingRemovalTransactionAsync(accountId, cancellationToken);
         if (profile is null) {
             if (pendingRemoval is null) {
                 return;
@@ -387,8 +371,7 @@ public sealed class CodexProfileService {
                 );
             }
 
-            await profileStorage.DeleteTransactionAsync(pendingRemoval.TransactionId, cancellationToken)
-                .ConfigureAwait(false);
+            await profileStorage.DeleteTransactionAsync(pendingRemoval.TransactionId, cancellationToken);
             StateChanged?.Invoke(this, EventArgs.Empty);
             return;
         }
@@ -402,7 +385,7 @@ public sealed class CodexProfileService {
         );
         if (pendingRemoval is null || !string.Equals(transaction.ExpectedCatalogSha256, catalog.Sha256, StringComparison.Ordinal)) {
             transaction = transaction with { ExpectedCatalogSha256 = catalog.Sha256, UpdatedAtUtc = clock.UtcNow };
-            await profileStorage.SaveTransactionAsync(transaction, cancellationToken).ConfigureAwait(false);
+            await profileStorage.SaveTransactionAsync(transaction, cancellationToken);
         }
 
         bool keyringClearConfirmed = transaction.Stage is "keyring-cleared" or "home-removed" or "catalog-conflict";
@@ -410,47 +393,43 @@ public sealed class CodexProfileService {
         try {
             if (!keyringClearConfirmed) {
                 await using ICodexAppServerSession session = await sessionFactory
-                    .CreateAsync(profile.AccountId, profile.ProfileRevision, cancellationToken)
-                    .ConfigureAwait(false);
-                await session.InitializeAsync(cancellationToken).ConfigureAwait(false);
-                await session.LogoutAsync(cancellationToken).ConfigureAwait(false);
-                if (await profileStorage.RemoveUnexpectedAuthFileAsync(accountId, cancellationToken).ConfigureAwait(false)) {
+                    .CreateAsync(profile.AccountId, profile.ProfileRevision, cancellationToken);
+                await session.InitializeAsync(cancellationToken);
+                await session.LogoutAsync(cancellationToken);
+                if (await profileStorage.RemoveUnexpectedAuthFileAsync(accountId, cancellationToken)) {
                     throw new CodexProfileOperationException(
                         "登入資料處理失敗，帳號未移除，請重試。",
                         null
                     );
                 }
 
-                transaction = await SaveStageAsync(transaction, "keyring-cleared", cancellationToken)
-                    .ConfigureAwait(false);
+                transaction = await SaveStageAsync(transaction, "keyring-cleared", cancellationToken);
                 keyringClearConfirmed = true;
             }
 
-            await profileStorage.RemoveHomeAsync(accountId, cancellationToken).ConfigureAwait(false);
+            await profileStorage.RemoveHomeAsync(accountId, cancellationToken);
             homeRemoved = true;
-            transaction = await SaveStageAsync(transaction, "home-removed", CancellationToken.None)
-                .ConfigureAwait(false);
+            transaction = await SaveStageAsync(transaction, "home-removed", CancellationToken.None);
 
             CodexAccountProfile[] remaining = catalog.Accounts
                 .Where(account => account.AccountId != accountId)
                 .ToArray();
             IAccountCatalogRepository.SaveResult save = await catalogRepository
-                .SaveAsync(remaining, catalog.Sha256, CancellationToken.None)
-                .ConfigureAwait(false);
+                .SaveAsync(remaining, catalog.Sha256, CancellationToken.None);
             if (!save.Saved) {
                 transaction = transaction with {
                     Stage = "catalog-conflict",
                     CleanupResult = "home-removed-catalog-preserved",
                     UpdatedAtUtc = clock.UtcNow
                 };
-                await profileStorage.SaveTransactionAsync(transaction, CancellationToken.None).ConfigureAwait(false);
+                await profileStorage.SaveTransactionAsync(transaction, CancellationToken.None);
                 throw new CodexProfileOperationException(
                     "帳號未移除，帳號清單有外部更新，請重新載入後重試。",
                     null
                 );
             }
 
-            await profileStorage.DeleteTransactionAsync(transaction.TransactionId, CancellationToken.None).ConfigureAwait(false);
+            await profileStorage.DeleteTransactionAsync(transaction.TransactionId, CancellationToken.None);
             StateChanged?.Invoke(this, EventArgs.Empty);
         } catch (Exception failure) {
 
@@ -463,7 +442,7 @@ public sealed class CodexProfileService {
             }
 
             try {
-                await profileStorage.SaveTransactionAsync(transaction, CancellationToken.None).ConfigureAwait(false);
+                await profileStorage.SaveTransactionAsync(transaction, CancellationToken.None);
             } catch (Exception journalFailure) {
                 if (failure is CodexProfileOperationException) {
                     throw new CodexProfileOperationException(
@@ -499,22 +478,20 @@ public sealed class CodexProfileService {
             using CancellationTokenSource timeout = new(CleanupTimeout);
             if (session is not null) {
                 if (loginStarted && !loginCompleted && loginId is not null) {
-                    _ = await session.CancelChatGptLoginAsync(loginId, timeout.Token).ConfigureAwait(false);
+                    _ = await session.CancelChatGptLoginAsync(loginId, timeout.Token);
                 }
 
-                await session.LogoutAsync(timeout.Token).ConfigureAwait(false);
+                await session.LogoutAsync(timeout.Token);
             }
 
-            transaction = await SaveStageAsync(transaction, "keyring-cleared", CancellationToken.None)
-                .ConfigureAwait(false);
+            transaction = await SaveStageAsync(transaction, "keyring-cleared", CancellationToken.None);
             if (homeCreationAttempted) {
-                _ = await profileStorage.RemoveUnexpectedAuthFileAsync(accountId, timeout.Token).ConfigureAwait(false);
-                await profileStorage.RemoveHomeAsync(accountId, timeout.Token).ConfigureAwait(false);
+                _ = await profileStorage.RemoveUnexpectedAuthFileAsync(accountId, timeout.Token);
+                await profileStorage.RemoveHomeAsync(accountId, timeout.Token);
             }
 
-            transaction = await SaveStageAsync(transaction, "home-removed", CancellationToken.None)
-                .ConfigureAwait(false);
-            await profileStorage.DeleteTransactionAsync(transaction.TransactionId, timeout.Token).ConfigureAwait(false);
+            transaction = await SaveStageAsync(transaction, "home-removed", CancellationToken.None);
+            await profileStorage.DeleteTransactionAsync(transaction.TransactionId, timeout.Token);
             return null;
         } catch (Exception cleanupFailure) {
             if (transaction.Stage is not ("keyring-cleared" or "home-removed")) {
@@ -524,7 +501,7 @@ public sealed class CodexProfileService {
                     UpdatedAtUtc = clock.UtcNow
                 };
                 try {
-                    await profileStorage.SaveTransactionAsync(pending, CancellationToken.None).ConfigureAwait(false);
+                    await profileStorage.SaveTransactionAsync(pending, CancellationToken.None);
                 } catch (Exception journalFailure) {
                     return new AggregateException("Profile cleanup and journal update failed.", cleanupFailure, journalFailure);
                 }
@@ -536,20 +513,17 @@ public sealed class CodexProfileService {
 
     private async Task RetryPendingAddCleanupsAsync(CancellationToken cancellationToken) {
         IReadOnlyList<CodexProfileTransaction> pendingTransactions = await profileStorage
-            .LoadPendingAddCleanupTransactionsAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .LoadPendingAddCleanupTransactionsAsync(cancellationToken);
         foreach (CodexProfileTransaction pending in pendingTransactions) {
             await using IOperationLease cleanupLease = await operationCoordinator
-                .EnterProfileOrQuotaOperationAsync(pending.AccountId, cancellationToken)
-                .ConfigureAwait(false);
+                .EnterProfileOrQuotaOperationAsync(pending.AccountId, cancellationToken);
             using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 cleanupLease.CancellationToken
             );
             CancellationToken operationToken = operationCancellation.Token;
             IReadOnlyList<CodexProfileTransaction> currentTransactions = await profileStorage
-                .LoadPendingAddCleanupTransactionsAsync(operationToken)
-                .ConfigureAwait(false);
+                .LoadPendingAddCleanupTransactionsAsync(operationToken);
             CodexProfileTransaction? current = currentTransactions.FirstOrDefault(
                 transaction => transaction.TransactionId == pending.TransactionId
             );
@@ -558,8 +532,7 @@ public sealed class CodexProfileService {
             }
 
             IAccountCatalogRepository.Snapshot catalog = await catalogRepository
-                .LoadAsync(operationToken)
-                .ConfigureAwait(false);
+                .LoadAsync(operationToken);
             try {
                 bool catalogContainsAccount = catalog.Accounts.Any(profile => profile.AccountId == current.AccountId);
                 if (catalogContainsAccount) {
@@ -570,8 +543,7 @@ public sealed class CodexProfileService {
                         );
                     }
 
-                    await profileStorage.DeleteTransactionAsync(current.TransactionId, operationToken)
-                        .ConfigureAwait(false);
+                    await profileStorage.DeleteTransactionAsync(current.TransactionId, operationToken);
                     continue;
                 }
 
@@ -582,7 +554,7 @@ public sealed class CodexProfileService {
                     );
                 }
 
-                await RetryPendingAddCleanupAsync(current, operationToken).ConfigureAwait(false);
+                await RetryPendingAddCleanupAsync(current, operationToken);
             } catch (OperationCanceledException) when (operationToken.IsCancellationRequested) {
                 throw;
             } catch (Exception failure) {
@@ -604,32 +576,28 @@ public sealed class CodexProfileService {
         ICodexAppServerSession? session = null;
         try {
             if (transaction.Stage is "home-created" or "identity-confirmed" or "cleanup-pending") {
-                session = await sessionFactory.CreateAsync(transaction.AccountId, 1, cleanupToken).ConfigureAwait(false);
-                await session.InitializeAsync(cleanupToken).ConfigureAwait(false);
-                await session.LogoutAsync(cleanupToken).ConfigureAwait(false);
-                transaction = await SaveStageAsync(transaction, "keyring-cleared", cleanupToken)
-                    .ConfigureAwait(false);
+                session = await sessionFactory.CreateAsync(transaction.AccountId, 1, cleanupToken);
+                await session.InitializeAsync(cleanupToken);
+                await session.LogoutAsync(cleanupToken);
+                transaction = await SaveStageAsync(transaction, "keyring-cleared", cleanupToken);
             } else if (transaction.Stage == "started") {
-                transaction = await SaveStageAsync(transaction, "keyring-cleared", cleanupToken)
-                    .ConfigureAwait(false);
+                transaction = await SaveStageAsync(transaction, "keyring-cleared", cleanupToken);
             }
 
             if (transaction.Stage == "keyring-cleared") {
-                _ = await profileStorage.RemoveUnexpectedAuthFileAsync(transaction.AccountId, cleanupToken)
-                    .ConfigureAwait(false);
-                await profileStorage.RemoveHomeAsync(transaction.AccountId, cleanupToken).ConfigureAwait(false);
-                transaction = await SaveStageAsync(transaction, "home-removed", cleanupToken)
-                    .ConfigureAwait(false);
+                _ = await profileStorage.RemoveUnexpectedAuthFileAsync(transaction.AccountId, cleanupToken);
+                await profileStorage.RemoveHomeAsync(transaction.AccountId, cleanupToken);
+                transaction = await SaveStageAsync(transaction, "home-removed", cleanupToken);
             }
 
             if (transaction.Stage != "home-removed") {
                 throw new InvalidDataException("The add-profile cleanup journal has an unsupported recovery stage.");
             }
 
-            await profileStorage.DeleteTransactionAsync(transaction.TransactionId, cleanupToken).ConfigureAwait(false);
+            await profileStorage.DeleteTransactionAsync(transaction.TransactionId, cleanupToken);
         } finally {
             if (session is not null) {
-                await session.DisposeAsync().ConfigureAwait(false);
+                await session.DisposeAsync();
             }
         }
     }
@@ -644,7 +612,7 @@ public sealed class CodexProfileService {
             CleanupResult = null,
             UpdatedAtUtc = clock.UtcNow
         };
-        await profileStorage.SaveTransactionAsync(updated, cancellationToken).ConfigureAwait(false);
+        await profileStorage.SaveTransactionAsync(updated, cancellationToken);
         return updated;
     }
 

@@ -1,0 +1,181 @@
+@page "/agy"
+@using CloudyWing.AiAccountManager.Application.Agy
+@using CloudyWing.AiAccountManager.Desktop.Components.Agy
+@implements IAsyncDisposable
+@inject AgyQuotaService Quotas
+@inject SettingsService SettingsState
+@inject ISnackbar Snackbar
+
+<PageTitle>Antigravity 額度</PageTitle>
+<MudStack Spacing="4" Class="page-stack">
+    <header class="page-heading">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap" Spacing="2">
+            <div>
+                <MudText Typo="Typo.h4">Antigravity 額度</MudText>
+                @if (view is not null) {
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                        <MudChip T="string" Color="@StatusColor(view.Status)" Variant="Variant.Outlined" Size="Size.Small">@StatusText(view)</MudChip>
+                        @if (QuotaUpdatedAtFormatter.Format(view.Snapshot?.RetrievedAtUtc, DateTimeOffset.UtcNow) is string updatedAtText) {
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary">@updatedAtText</MudText>
+                        }
+                    </MudStack>
+                }
+            </div>
+            <MudButton Variant="Variant.Outlined"
+                       Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Refresh"
+                       Disabled="@IsRefreshDisabled"
+                       OnClick="RefreshAsync">
+                @(IsRefreshDisabled && view is not null ? "正在刷新…" : "刷新額度")
+            </MudButton>
+        </MudStack>
+    </header>
+
+    @if (view is null) {
+        <MudPaper Elevation="0" Outlined="true" Class="content-card" data-provider="agy">
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+            <MudText Typo="Typo.body2" Class="mud-text-secondary">正在讀取 Antigravity 額度。</MudText>
+        </MudPaper>
+    } else {
+        @if (!string.IsNullOrWhiteSpace(view.Message)) {
+            <MudAlert Severity="@MessageSeverity(view.Status)" Variant="Variant.Outlined">@view.Message</MudAlert>
+        }
+
+        @if (view.Snapshot is not null) {
+            <AgyQuotaCard Snapshot="@view.Snapshot" />
+        } else {
+            <MudPaper Elevation="0" Outlined="true" Class="content-card empty-state" data-provider="agy">
+                <MudText Typo="Typo.h6">尚未取得額度。</MudText>
+                @if (!string.IsNullOrWhiteSpace(view.Message)) {
+                    <MudText Typo="Typo.body2" Class="mud-text-secondary">可按「刷新額度」重試。</MudText>
+                }
+            </MudPaper>
+        }
+    }
+</MudStack>
+
+@code {
+    private readonly CancellationTokenSource lifetimeCancellation = new();
+    private AgyQuotaSnapshot.View? view;
+    private bool isRefreshing;
+    private bool entryRefreshStarted;
+    private bool isDisposed;
+
+    private bool IsRefreshDisabled => isRefreshing || view?.Status == AgyQuotaSnapshot.RefreshStatus.Refreshing;
+
+    protected override async Task OnInitializedAsync() {
+        Quotas.StateChanged += OnQuotaStateChanged;
+        try {
+            view = Quotas.GetCurrentView() ?? await Quotas.GetViewAsync(lifetimeCancellation.Token);
+        } catch (OperationCanceledException) when (lifetimeCancellation.IsCancellationRequested) {
+        } catch (Exception) {
+            view = new AgyQuotaSnapshot.View(
+                null,
+                AgyQuotaSnapshot.RefreshStatus.Unknown,
+                null,
+                "無法讀取先前保存的額度資料，請重新整理。"
+            );
+        }
+    }
+
+    protected override void OnAfterRender(bool firstRender) {
+        if (isDisposed || entryRefreshStarted || view is null) {
+            return;
+        }
+
+        entryRefreshStarted = true;
+        int interval = SettingsState.Settings?.QuotaRefreshIntervalMinutes ?? AppSettings.Defaults.QuotaRefreshIntervalMinutes;
+        DateTimeOffset cutoff = DateTimeOffset.UtcNow.AddMinutes(-interval);
+        if (view.Status != AgyQuotaSnapshot.RefreshStatus.Refreshing
+            && (view.Snapshot is null || view.Snapshot.RetrievedAtUtc < cutoff)
+        ) {
+            _ = RefreshOnEntryAsync();
+        }
+    }
+
+    public ValueTask DisposeAsync() {
+        if (!isDisposed) {
+            isDisposed = true;
+            Quotas.StateChanged -= OnQuotaStateChanged;
+            lifetimeCancellation.Cancel();
+            lifetimeCancellation.Dispose();
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    private async Task RefreshOnEntryAsync() {
+        try {
+            // 進頁刷新遵守失敗退避，結果由 StateChanged 事件更新畫面。
+            _ = await Quotas.RefreshAsync(AgyRefreshTrigger.Scheduled, lifetimeCancellation.Token);
+        } catch (Exception) {
+        }
+    }
+
+    private async Task RefreshAsync() {
+        if (IsRefreshDisabled) {
+            return;
+        }
+
+        isRefreshing = true;
+        try {
+            AgyQuotaSnapshot.View result = await Quotas.RefreshAsync(AgyRefreshTrigger.Manual, lifetimeCancellation.Token);
+            if (!isDisposed && result.Status == AgyQuotaSnapshot.RefreshStatus.Fresh) {
+                Snackbar.Add("Antigravity 額度已更新。", Severity.Success);
+            }
+        } catch (Exception) {
+            // 失敗原因由狀態標籤與提示區呈現，不另外彈出訊息。
+        } finally {
+            isRefreshing = false;
+        }
+    }
+
+    private void OnQuotaStateChanged(object? sender, EventArgs e) {
+        if (isDisposed) {
+            return;
+        }
+
+        try {
+            _ = InvokeAsync(() => {
+                if (isDisposed) {
+                    return;
+                }
+
+                view = Quotas.GetCurrentView() ?? view;
+                StateHasChanged();
+            });
+        } catch (ObjectDisposedException) {
+        }
+    }
+
+    private static string StatusText(AgyQuotaSnapshot.View view) {
+        // 沒有快照時沒有可判斷新舊或完整性的資料，Error 與 Incomplete 一律顯示「未知」，原因由提示區表達。
+        return view.Status switch {
+            AgyQuotaSnapshot.RefreshStatus.Fresh => "資料有效",
+            AgyQuotaSnapshot.RefreshStatus.Refreshing => "更新中",
+            AgyQuotaSnapshot.RefreshStatus.Stale => "資料已過期",
+            AgyQuotaSnapshot.RefreshStatus.Incomplete when view.Snapshot is not null => "資料不完整",
+            AgyQuotaSnapshot.RefreshStatus.Error when view.Snapshot is not null => "查詢失敗",
+            _ => "未知"
+        };
+    }
+
+    private static Color StatusColor(AgyQuotaSnapshot.RefreshStatus status) {
+        return status switch {
+            AgyQuotaSnapshot.RefreshStatus.Fresh => Color.Success,
+            AgyQuotaSnapshot.RefreshStatus.Error => Color.Error,
+            AgyQuotaSnapshot.RefreshStatus.Stale or AgyQuotaSnapshot.RefreshStatus.Incomplete => Color.Warning,
+            _ => Color.Default
+        };
+    }
+
+    private static Severity MessageSeverity(AgyQuotaSnapshot.RefreshStatus status) {
+        return status switch {
+            AgyQuotaSnapshot.RefreshStatus.Error => Severity.Error,
+            AgyQuotaSnapshot.RefreshStatus.Stale
+                or AgyQuotaSnapshot.RefreshStatus.Incomplete
+                or AgyQuotaSnapshot.RefreshStatus.NotInstalled => Severity.Warning,
+            _ => Severity.Info
+        };
+    }
+}

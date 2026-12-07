@@ -4,6 +4,8 @@
             <MudIcon Icon="@Icons.Material.Filled.Flare" />
         } else if (Provider == "codex") {
             <MudIcon Icon="@Icons.Material.Filled.Hive" />
+        } else if (Provider == "agy") {
+            <MudIcon Icon="@Icons.Material.Filled.AutoAwesome" />
         }
     } else if (Provider == "claude") {
         @Initial
@@ -11,6 +13,9 @@
     } else if (Provider == "codex") {
         @Initial
         <span class="account-avatar-brand account-avatar-brand-codex" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Hive" /></span>
+    } else if (Provider == "agy") {
+        @Initial
+        <span class="account-avatar-brand account-avatar-brand-agy" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.AutoAwesome" /></span>
     } else {
         @Initial
     }

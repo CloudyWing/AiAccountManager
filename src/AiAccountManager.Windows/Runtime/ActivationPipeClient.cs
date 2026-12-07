@@ -18,14 +18,14 @@ public static class ActivationPipeClient {
     private static async Task<ActivationAttempt> SendAsync(string pipeName, TimeSpan timeout) {
         using CancellationTokenSource cancellation = new(timeout);
         using NamedPipeClientStream stream = new(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-        await stream.ConnectAsync(cancellation.Token).ConfigureAwait(false);
+        await stream.ConnectAsync(cancellation.Token);
         byte[] request = Encoding.UTF8.GetBytes("AiAccountManager.Activate/1\n");
-        await stream.WriteAsync(request, cancellation.Token).ConfigureAwait(false);
-        await stream.FlushAsync(cancellation.Token).ConfigureAwait(false);
+        await stream.WriteAsync(request, cancellation.Token);
+        await stream.FlushAsync(cancellation.Token);
         byte[] response = new byte[256];
         int count = 0;
         while (count < response.Length) {
-            int read = await stream.ReadAsync(response.AsMemory(count, 1), cancellation.Token).ConfigureAwait(false);
+            int read = await stream.ReadAsync(response.AsMemory(count, 1), cancellation.Token);
             if (read == 0) {
                 break;
             }

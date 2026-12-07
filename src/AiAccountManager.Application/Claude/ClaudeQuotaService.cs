@@ -83,8 +83,7 @@ public sealed class ClaudeQuotaService {
         }
 
         IClaudeQuotaRepository.Snapshot? snapshot = await quotaRepository
-            .LoadAsync(profileId, cancellationToken)
-            .ConfigureAwait(false);
+            .LoadAsync(profileId, cancellationToken);
         ClaudeQuotaSnapshot.View view = snapshot?.View ?? new(
             profileId,
             null,
@@ -137,12 +136,10 @@ public sealed class ClaudeQuotaService {
     /// <returns>最新查詢結果；失敗時保留該 profile 最近一次成功的 snapshot。</returns>
     public async Task<ClaudeQuotaSnapshot.View> RefreshAsync(Guid profileId, CancellationToken cancellationToken) {
         await using ClaudeOperationGate.Lease lease = await operationGate
-            .EnterAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .EnterAsync(cancellationToken);
         CancellationToken operationCancellationToken = lease.CancellationToken;
         IClaudeQuotaRepository.Snapshot? stored = await quotaRepository
-            .LoadAsync(profileId, operationCancellationToken)
-            .ConfigureAwait(false);
+            .LoadAsync(profileId, operationCancellationToken);
         ClaudeQuotaSnapshot? previousSnapshot = stored?.View.Snapshot;
         ClaudeQuotaSnapshot.View refreshing = new(
             profileId,
@@ -156,8 +153,7 @@ public sealed class ClaudeQuotaService {
         ClaudeQuotaSnapshot.View result;
         try {
             IClaudeAccountRepository.Snapshot catalog = await accountRepository
-                .LoadProfilesAsync(operationCancellationToken)
-                .ConfigureAwait(false);
+                .LoadProfilesAsync(operationCancellationToken);
             ClaudeAccountProfile? profile = catalog.Profiles.FirstOrDefault(
                 candidate => candidate.ProfileId == profileId
             );
@@ -173,8 +169,7 @@ public sealed class ClaudeQuotaService {
             }
 
             ClaudeAccountProfile.DesktopSnapshot? desktopSnapshot = await accountRepository
-                .LoadDesktopSnapshotAsync(profileId, operationCancellationToken)
-                .ConfigureAwait(false);
+                .LoadDesktopSnapshotAsync(profileId, operationCancellationToken);
             if (desktopSnapshot is null
                 || !IsProfileSnapshot(profile, desktopSnapshot)
                 || string.IsNullOrWhiteSpace(desktopSnapshot.LastKnownAccountUuid)
@@ -189,7 +184,7 @@ public sealed class ClaudeQuotaService {
                     ClaudeQuotaSnapshot.RefreshStatus.ReauthenticationRequired,
                     "此帳號的登入資料已遺失或失效，請在 Claude Desktop 重新登入並重新保存帳號。"
                 );
-                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken).ConfigureAwait(false);
+                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
             }
 
             IReadOnlyList<IClaudeDesktopProfileStore.TokenCandidate> tokenCandidates = profileStore
@@ -201,7 +196,7 @@ public sealed class ClaudeQuotaService {
                     ClaudeQuotaSnapshot.RefreshStatus.ReauthenticationRequired,
                     "登入已失效，請在 Claude Desktop 重新登入並重新保存帳號。"
                 );
-                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken).ConfigureAwait(false);
+                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
             }
 
             IClaudeDesktopProfileStore.TokenCandidate? verifiedToken = null;
@@ -213,8 +208,7 @@ public sealed class ClaudeQuotaService {
                 IClaudeOAuthClient.ProfileResult profileResult;
                 try {
                     profileResult = await oauthClient
-                        .GetProfileAsync(tokenCandidate.AccessToken, operationCancellationToken)
-                        .ConfigureAwait(false);
+                        .GetProfileAsync(tokenCandidate.AccessToken, operationCancellationToken);
                 } catch (OperationCanceledException) when (operationCancellationToken.IsCancellationRequested) {
                     throw;
                 } catch (Exception) {
@@ -267,14 +261,13 @@ public sealed class ClaudeQuotaService {
                         ? clock.UtcNow + retryAfter
                         : null
                 };
-                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken).ConfigureAwait(false);
+                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
             }
 
             IClaudeOAuthClient.UsageResult usageResult;
             try {
                 usageResult = await oauthClient
-                    .GetUsageAsync(verifiedToken.AccessToken, operationCancellationToken)
-                    .ConfigureAwait(false);
+                    .GetUsageAsync(verifiedToken.AccessToken, operationCancellationToken);
             } catch (OperationCanceledException) when (operationCancellationToken.IsCancellationRequested) {
                 throw;
             } catch (Exception) {
@@ -284,7 +277,7 @@ public sealed class ClaudeQuotaService {
                     previousSnapshot is null ? ClaudeQuotaSnapshot.RefreshStatus.Error : ClaudeQuotaSnapshot.RefreshStatus.Stale,
                     "目前無法查詢額度，顯示的是上次成功的結果。"
                 );
-                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken).ConfigureAwait(false);
+                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
             }
 
             result = usageResult.Outcome switch {
@@ -325,7 +318,7 @@ public sealed class ClaudeQuotaService {
             );
         }
 
-        return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken).ConfigureAwait(false);
+        return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
     }
 
     private ClaudeQuotaSnapshot.View CreateParsedView(
@@ -384,14 +377,12 @@ public sealed class ClaudeQuotaService {
     ) {
         try {
             IClaudeQuotaRepository.SaveResult save = await quotaRepository
-                .SaveAsync(view, expectedSha256, cancellationToken)
-                .ConfigureAwait(false);
+                .SaveAsync(view, expectedSha256, cancellationToken);
             if (save.Saved && save.Snapshot is not null) {
                 view = save.Snapshot.View;
             } else if (save.Conflict) {
                 IClaudeQuotaRepository.Snapshot? latest = await quotaRepository
-                    .LoadAsync(view.ProfileId, cancellationToken)
-                    .ConfigureAwait(false);
+                    .LoadAsync(view.ProfileId, cancellationToken);
                 view = new(
                     view.ProfileId,
                     latest?.View.Snapshot ?? view.Snapshot,

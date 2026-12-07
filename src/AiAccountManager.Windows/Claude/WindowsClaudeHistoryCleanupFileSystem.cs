@@ -166,11 +166,11 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
         internal async Task ApplyAsync(CancellationToken cancellationToken) {
             TransactionManifest manifest = Load();
             ValidateFiles(manifest, requirePrepared: true);
-            manifest = await EnsureParentsAsync(manifest, cancellationToken).ConfigureAwait(false);
+            manifest = await EnsureParentsAsync(manifest, cancellationToken);
             liveIndex = BuildLiveIndex(manifest);
             for (int start = 0; start < manifest.Entries.Count; start += IntentBatchSize) {
                 manifest = await ApplyBatchAsync(manifest, start, Math.Min(start + IntentBatchSize, manifest.Entries.Count),
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken);
             }
         }
 
@@ -212,12 +212,12 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
                 Entry entry = manifest.Entries[index];
                 if (displace[index - start]) {
                     await RenameAsync(manifest, Live(entry), Payload(entry, "displaced"), entry.Before!.Value, "apply-displace",
-                        cancellationToken).ConfigureAwait(false);
+                        cancellationToken);
                 }
 
                 if (publish[index - start]) {
                     await RenameAsync(manifest, Payload(entry, "apply"), Live(entry), entry.Apply!.Value, "apply-publish",
-                        cancellationToken).ConfigureAwait(false);
+                        cancellationToken);
                 }
             }
 
@@ -255,7 +255,7 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
             liveIndex = BuildLiveIndex(manifest);
             for (int end = manifest.Entries.Count; end > 0; end -= IntentBatchSize) {
                 manifest = await RestoreBatchAsync(manifest, Math.Max(0, end - IntentBatchSize), end, replaceExternalLiveChanges,
-                    preserved, cancellationToken).ConfigureAwait(false);
+                    preserved, cancellationToken);
             }
         }
 
@@ -338,12 +338,11 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
 
                 if (external[index - start]) {
                     await RenameAsync(manifest, Live(entry), Payload(entry, "rollback-external"), entry.External!.Value,
-                        "restore-external", cancellationToken).ConfigureAwait(false);
+                        "restore-external", cancellationToken);
                 }
 
                 if (applied[index - start]) {
-                    await RenameAsync(manifest, Live(entry), Payload(entry, "rollback-displaced"), entry.Apply!.Value, "restore-displace", cancellationToken)
-                        .ConfigureAwait(false);
+                    await RenameAsync(manifest, Live(entry), Payload(entry, "rollback-displaced"), entry.Apply!.Value, "restore-displace", cancellationToken);
                 }
 
                 if (entry.Restore is FileSnapshot staged && !Matches(Live(entry), staged)) {
@@ -351,8 +350,7 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
                         throw new IOException("A Claude rollback live file was externally created.");
                     }
 
-                    await RenameAsync(manifest, restoreSources[index - start]!, Live(entry), staged, "restore-publish", cancellationToken)
-                        .ConfigureAwait(false);
+                    await RenameAsync(manifest, restoreSources[index - start]!, Live(entry), staged, "restore-publish", cancellationToken);
                 }
 
                 if (!IsBefore(entry)) {
@@ -667,7 +665,7 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
                 }
 
                 while (missing.TryPop(out string? next)) {
-                    await guard(cancellationToken).ConfigureAwait(false);
+                    await guard(cancellationToken);
                     ClaudeWindowsPathSafety.EnsureNoReparsePoints(root, next);
                     if (!CreateDirectoryW(next, IntPtr.Zero)) {
                         ThrowWin32IOException("Claude target directory could not be exclusively created.");
@@ -715,7 +713,7 @@ internal static class WindowsClaudeHistoryCleanupFileSystem {
                 }
 
                 // Desktop 隨時可能啟動並讀寫 history，每次搬移前都重新確認它未執行。
-                await guard(cancellationToken).ConfigureAwait(false);
+                await guard(cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 string observedPath = source.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
                     ? destination : source;

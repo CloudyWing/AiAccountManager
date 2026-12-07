@@ -54,7 +54,7 @@ public sealed class CodexResetNewsService : IDisposable {
         }
         StateChanged?.Invoke(this, EventArgs.Empty);
         try {
-            ICodexResetNewsClient.Result result = await client.GetAsync(request.Token).ConfigureAwait(false);
+            ICodexResetNewsClient.Result result = await client.GetAsync(request.Token);
             lock (sync) {
                 if (requestGeneration != generation || !enabled) {
                     return;

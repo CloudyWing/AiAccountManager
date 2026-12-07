@@ -21,6 +21,7 @@ public sealed class NavMenuTests : ComponentTestBase {
             ("/", "儀表板"),
             ("/claude", "Claude"),
             ("/codex", "Codex"),
+            ("/agy", "Antigravity"),
             ("/settings", "設定")
         }));
     }
@@ -28,6 +29,7 @@ public sealed class NavMenuTests : ComponentTestBase {
     [TestCase("/", "儀表板")]
     [TestCase("/claude", "Claude")]
     [TestCase("/codex", "Codex")]
+    [TestCase("/agy", "Antigravity")]
     [TestCase("/settings", "設定")]
     public void Navigate_MarksOnlyCurrentPageActive(string path, string expectedText) {
         IRenderedComponent<NavMenu> cut = Context.Render<NavMenu>();

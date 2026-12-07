@@ -87,10 +87,10 @@ public sealed class SettingsService {
     /// <param name="cancellationToken">取消載入的權杖。</param>
     /// <returns>載入完成的工作。</returns>
     public async Task InitializeAsync(CancellationToken cancellationToken) {
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         try {
-            await LoadSettingsCoreAsync(cancellationToken).ConfigureAwait(false);
-            await LoadCatalogCoreAsync(cancellationToken).ConfigureAwait(false);
+            await LoadSettingsCoreAsync(cancellationToken);
+            await LoadCatalogCoreAsync(cancellationToken);
             ReadStartupRegistration();
         } finally {
             gate.Release();
@@ -105,7 +105,7 @@ public sealed class SettingsService {
     /// <param name="cancellationToken">取消載入的權杖。</param>
     /// <returns>重新載入完成的工作。</returns>
     public async Task RetryLoadAsync(CancellationToken cancellationToken) {
-        await InitializeAsync(cancellationToken).ConfigureAwait(false);
+        await InitializeAsync(cancellationToken);
     }
 
     /// <summary>
@@ -123,10 +123,10 @@ public sealed class SettingsService {
             return false;
         }
 
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         try {
             if (settingsSnapshot is null) {
-                await LoadSettingsCoreAsync(cancellationToken).ConfigureAwait(false);
+                await LoadSettingsCoreAsync(cancellationToken);
             }
 
             if (settingsSnapshot is null) {
@@ -139,7 +139,7 @@ public sealed class SettingsService {
                 () => SaveSnapshotCoreAsync(settings, currentSnapshot, cancellationToken),
                 "正在套用更新，暫時無法變更更新來源。",
                 cancellationToken
-            ).ConfigureAwait(false);
+            );
         } finally {
             gate.Release();
             StateChanged?.Invoke(this, EventArgs.Empty);
@@ -172,7 +172,7 @@ public sealed class SettingsService {
 
         ISettingsRepository.SaveResult result;
         try {
-            result = await settingsRepository.SaveAsync(settings, currentSnapshot.Sha256, cancellationToken).ConfigureAwait(false);
+            result = await settingsRepository.SaveAsync(settings, currentSnapshot.Sha256, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             if (startupChanged) {
                 RestoreStartupRegistration(previousStartup);
@@ -241,13 +241,13 @@ public sealed class SettingsService {
 
     private async Task LoadSettingsCoreAsync(CancellationToken cancellationToken) {
         try {
-            ISettingsRepository.Snapshot loaded = await settingsRepository.LoadAsync(cancellationToken).ConfigureAwait(false);
+            ISettingsRepository.Snapshot loaded = await settingsRepository.LoadAsync(cancellationToken);
             await PublishSettingsAsync(
                 loaded.Settings,
                 () => Task.FromResult<ISettingsRepository.Snapshot?>(loaded),
                 "正在套用更新，暫時無法載入變更後的更新來源。",
                 cancellationToken
-            ).ConfigureAwait(false);
+            );
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -265,13 +265,13 @@ public sealed class SettingsService {
         bool feedChanged = hasPublishedFeed
             && !string.Equals(publishedFeedUrl, candidate.UpdateFeedUrl, StringComparison.Ordinal);
         using IDisposable? feedLease = feedChanged && feedCoordinator is not null
-            ? await feedCoordinator.EnterAsync(cancellationToken).ConfigureAwait(false)
+            ? await feedCoordinator.EnterAsync(cancellationToken)
             : null;
         if (feedChanged && feedCoordinator?.IsApplying == true) {
             SettingsError = applyingError;
             return false;
         }
-        ISettingsRepository.Snapshot? snapshot = await createSnapshot().ConfigureAwait(false);
+        ISettingsRepository.Snapshot? snapshot = await createSnapshot();
         if (snapshot is null) {
             return false;
         }
@@ -287,7 +287,7 @@ public sealed class SettingsService {
 
     private async Task LoadCatalogCoreAsync(CancellationToken cancellationToken) {
         try {
-            accountSnapshot = await accountCatalogRepository.LoadAsync(cancellationToken).ConfigureAwait(false);
+            accountSnapshot = await accountCatalogRepository.LoadAsync(cancellationToken);
             CatalogError = null;
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;

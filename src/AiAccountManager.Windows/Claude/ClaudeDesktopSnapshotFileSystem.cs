@@ -105,7 +105,7 @@ internal sealed class ClaudeDesktopSnapshotFileSystem {
                     int bytesRead = await stream.ReadAsync(
                         content.AsMemory(offset, content.Length - offset),
                         cancellationToken
-                    ).ConfigureAwait(false);
+                    );
                     if (bytesRead == 0) {
                         throw new EndOfStreamException("A Claude Desktop profile file changed while it was being read.");
                     }
@@ -113,7 +113,7 @@ internal sealed class ClaudeDesktopSnapshotFileSystem {
                     offset += bytesRead;
                 }
 
-                if (await stream.ReadAsync(extraByte.AsMemory(), cancellationToken).ConfigureAwait(false) != 0) {
+                if (await stream.ReadAsync(extraByte.AsMemory(), cancellationToken) != 0) {
                     throw new InvalidDataException("A Claude Desktop profile file changed while it was being read.");
                 }
 
@@ -203,7 +203,7 @@ internal sealed class ClaudeDesktopSnapshotFileSystem {
                     int bytesRead = await stream.ReadAsync(
                         content.AsMemory(offset, content.Length - offset),
                         cancellationToken
-                    ).ConfigureAwait(false);
+                    );
                     if (bytesRead == 0) {
                         throw new EndOfStreamException("A Claude Desktop profile file changed while it was being read.");
                     }
@@ -211,7 +211,7 @@ internal sealed class ClaudeDesktopSnapshotFileSystem {
                     offset += bytesRead;
                 }
 
-                if (await stream.ReadAsync(extraByte.AsMemory(), cancellationToken).ConfigureAwait(false) != 0) {
+                if (await stream.ReadAsync(extraByte.AsMemory(), cancellationToken) != 0) {
                     throw new InvalidDataException("A Claude Desktop profile file changed while it was being read.");
                 }
 

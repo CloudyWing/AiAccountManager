@@ -47,6 +47,35 @@ public sealed class QuotaBarTests : ComponentTestBase {
     }
 
     [Test]
+    public void Render_IsFull_ShowsSufficientTextWithoutResetCaption() {
+        IRenderedComponent<QuotaBar> cut = Context.Render<QuotaBar>(parameters => parameters
+            .Add(p => p.Label, "5 小時")
+            .Add(p => p.RemainingPercent, 100d)
+            .Add(p => p.IsFull, true)
+            .Add(p => p.ResetText, "2026/12/05 20:35"));
+
+        Assert.Multiple(() => {
+            Assert.That(cut.Markup, Does.Contain("額度充足"));
+            Assert.That(cut.Markup, Does.Not.Contain("重設："));
+            Assert.That(cut.Markup, Does.Not.Contain("2026/12/05 20:35"));
+        });
+    }
+
+    [Test]
+    public void Render_NotFullWithResetText_ShowsResetCaptionWithoutSufficientText() {
+        IRenderedComponent<QuotaBar> cut = Context.Render<QuotaBar>(parameters => parameters
+            .Add(p => p.Label, "每週")
+            .Add(p => p.RemainingPercent, 86d)
+            .Add(p => p.IsFull, false)
+            .Add(p => p.ResetText, "2026/12/08 22:39"));
+
+        Assert.Multiple(() => {
+            Assert.That(cut.Markup, Does.Contain("重設：2026/12/08 22:39"));
+            Assert.That(cut.Markup, Does.Not.Contain("額度充足"));
+        });
+    }
+
+    [Test]
     public void SetParameters_UpdatesLevelWhenRemainingDrops() {
         IRenderedComponent<QuotaBar> cut = Context.Render<QuotaBar>(parameters => parameters
             .Add(p => p.Label, "5 小時")

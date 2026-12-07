@@ -1072,15 +1072,14 @@ internal sealed class FakeQuotaSession(CodexAccountProfile profile) : ICodexAppS
     }
 
     public async Task<CodexAccountRead> ReadAccountAsync(bool refreshToken, CancellationToken cancellationToken) {
-        using CancellationTokenRegistration cancellationRegistration = cancellationToken.Register(() => {
-            OnAccountReadCanceled?.Invoke();
-        });
         cancellationToken.ThrowIfCancellationRequested();
         AccountReadStarted.TrySetResult(true);
         if (AccountReadGate is not null) {
             try {
                 await AccountReadGate.Task.WaitAsync(cancellationToken);
             } catch (OperationCanceledException) {
+                // 取消回呼可能在註冊解除後才輪到，改在觀察到取消時呼叫。
+                OnAccountReadCanceled?.Invoke();
                 AccountReadCanceled = true;
                 AccountReadCanceledSignal.TrySetResult(true);
                 throw;

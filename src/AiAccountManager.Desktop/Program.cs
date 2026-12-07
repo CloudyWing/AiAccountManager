@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Codex;
+using CloudyWing.AiAccountManager.Application.Agy;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Application.Updates;
@@ -88,6 +89,8 @@ public static class Program {
                         services.AddSingleton<ClaudeAccountService>();
                         services.AddSingleton<ClaudeQuotaService>();
                         services.AddSingleton<ClaudeQuotaScheduler>();
+                        services.AddSingleton<AgyQuotaService>();
+                        services.AddSingleton<AgyQuotaScheduler>();
                         services.AddSingleton<DashboardOverviewReader>();
                         services.AddSingleton<IDashboardOverviewReader>(provider => provider.GetRequiredService<DashboardOverviewReader>());
                         services.AddSingleton<ClaudeSessionHistorySyncService>();
@@ -102,6 +105,7 @@ public static class Program {
                         services.AddSingleton<IHostedService, QuotaSchedulerHostedService>();
                         services.AddSingleton<IHostedService, ResetCreditAutoUseHostedService>();
                         services.AddSingleton<IHostedService, ClaudeQuotaSchedulerHostedService>();
+                        services.AddSingleton<IHostedService, AgyQuotaSchedulerHostedService>();
                         services.AddWindowsAdapters(startupArguments.DataRoot);
                         services.AddSingleton(startupArguments.RenderProbe);
                         services.AddWpfBlazorWebView();
@@ -141,19 +145,53 @@ public static class Program {
         }
     }
 
-    private sealed class QuotaSchedulerHostedService(CodexQuotaScheduler scheduler) : IHostedService {
+    private sealed class QuotaSchedulerHostedService : IHostedService {
+        private readonly CodexQuotaScheduler scheduler;
+
+        public QuotaSchedulerHostedService(CodexQuotaScheduler scheduler) {
+            ArgumentNullException.ThrowIfNull(scheduler);
+            this.scheduler = scheduler;
+        }
+
         public Task StartAsync(CancellationToken cancellationToken) => scheduler.StartAsync();
 
         public Task StopAsync(CancellationToken cancellationToken) => scheduler.StopAsync(cancellationToken);
     }
 
-    private sealed class ResetCreditAutoUseHostedService(CodexResetCreditAutoUseService service) : IHostedService {
+    private sealed class ResetCreditAutoUseHostedService : IHostedService {
+        private readonly CodexResetCreditAutoUseService service;
+
+        public ResetCreditAutoUseHostedService(CodexResetCreditAutoUseService service) {
+            ArgumentNullException.ThrowIfNull(service);
+            this.service = service;
+        }
+
         public Task StartAsync(CancellationToken cancellationToken) => service.StartAsync();
 
         public Task StopAsync(CancellationToken cancellationToken) => service.StopAsync(cancellationToken);
     }
 
-    private sealed class ClaudeQuotaSchedulerHostedService(ClaudeQuotaScheduler scheduler) : IHostedService {
+    private sealed class ClaudeQuotaSchedulerHostedService : IHostedService {
+        private readonly ClaudeQuotaScheduler scheduler;
+
+        public ClaudeQuotaSchedulerHostedService(ClaudeQuotaScheduler scheduler) {
+            ArgumentNullException.ThrowIfNull(scheduler);
+            this.scheduler = scheduler;
+        }
+
+        public Task StartAsync(CancellationToken cancellationToken) => scheduler.StartAsync();
+
+        public Task StopAsync(CancellationToken cancellationToken) => scheduler.StopAsync(cancellationToken);
+    }
+
+    private sealed class AgyQuotaSchedulerHostedService : IHostedService {
+        private readonly AgyQuotaScheduler scheduler;
+
+        public AgyQuotaSchedulerHostedService(AgyQuotaScheduler scheduler) {
+            ArgumentNullException.ThrowIfNull(scheduler);
+            this.scheduler = scheduler;
+        }
+
         public Task StartAsync(CancellationToken cancellationToken) => scheduler.StartAsync();
 
         public Task StopAsync(CancellationToken cancellationToken) => scheduler.StopAsync(cancellationToken);

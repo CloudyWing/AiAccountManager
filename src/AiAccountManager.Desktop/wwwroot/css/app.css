@@ -48,6 +48,7 @@ body {
 .app-theme-light,
 .app-theme-dark {
   --aam-brand-claude: #d97757;
+  --aam-brand-agy: #4285F4;
   --aam-brand-codex-bg: #ffffff;
   --aam-brand-codex-fg: #000000;
   --aam-nav-icon: #64748b;
@@ -190,6 +191,11 @@ body {
   background-color: var(--aam-brand-codex-bg);
 }
 
+.account-avatar-brand-agy {
+  color: var(--aam-brand-agy);
+  background-color: #fff;
+}
+
 .account-avatar[data-provider="codex"] {
   color: var(--mud-palette-background);
   background-color: var(--mud-palette-text-primary);
@@ -203,6 +209,11 @@ body {
 .account-avatar-icon-only[data-provider="codex"] {
   color: var(--aam-brand-codex-fg);
   background-color: var(--aam-brand-codex-bg);
+}
+
+.account-avatar-icon-only[data-provider="agy"] {
+  color: var(--aam-brand-agy);
+  background-color: #fff;
 }
 
 .account-quota-grid {
@@ -525,6 +536,11 @@ body {
 
 .dashboard-service-card[data-provider="codex"] {
   border-block-start: 4px solid var(--mud-palette-text-primary) !important;
+}
+
+.dashboard-service-card[data-provider="agy"] {
+  grid-column: 1 / -1;
+  border-block-start: 4px solid var(--aam-brand-agy) !important;
 }
 
 .dashboard-status-chips {

@@ -81,10 +81,9 @@ public sealed class ClaudeAccountService {
     /// <returns>最新 Claude 頁面狀態。</returns>
     public async Task<PageState> GetPageStateAsync(CancellationToken cancellationToken) {
         await using ClaudeOperationGate.Lease lease = await operationGate
-            .EnterAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .EnterAsync(cancellationToken);
 
-        PageState pageState = await LoadPageStateCoreAsync(lease.CancellationToken).ConfigureAwait(false);
+        PageState pageState = await LoadPageStateCoreAsync(lease.CancellationToken);
         PublishReadPageState(pageState);
         return pageState;
     }
@@ -100,28 +99,24 @@ public sealed class ClaudeAccountService {
         CancellationToken cancellationToken
     ) {
         await using ClaudeOperationGate.Lease lease = await operationGate
-            .EnterAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .EnterAsync(cancellationToken);
 
         CancellationToken operationCancellationToken = lease.CancellationToken;
         IClaudeAccountRepository.Snapshot catalog = await accountRepository
-            .LoadProfilesAsync(operationCancellationToken)
-            .ConfigureAwait(false);
+            .LoadProfilesAsync(operationCancellationToken);
         ClaudeSwitchTransaction? transaction = await accountRepository
-            .LoadSwitchTransactionAsync(operationCancellationToken)
-            .ConfigureAwait(false);
+            .LoadSwitchTransactionAsync(operationCancellationToken);
         if (IsRecoveryRequired(transaction)) {
             return await CaptureFailedAsync(
                 CaptureOutcome.RecoveryRequired,
                 "有尚未完成的 Claude Desktop 帳號切換，完成復原前無法保存帳號。",
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
         }
 
         // 頁面載入時可能已記錄觀察結果，仍須確認 Desktop 目前是否執行中，才能提示先正常結束。
         IClaudeDesktopInstallationLocator.ObservationResult running = await installationLocator
-            .ObserveRunningAsync(operationCancellationToken)
-            .ConfigureAwait(false);
+            .ObserveRunningAsync(operationCancellationToken);
         if (running.Status == IClaudeDesktopInstallationLocator.LocateStatus.Found
             && running.Observation is not null && running.Installation is not null
             && running.Installation.Observation == running.Observation) {
@@ -129,7 +124,7 @@ public sealed class ClaudeAccountService {
             IClaudeDesktopProcessController.ProcessStatus runningStatus = await ReadProcessStatusAsync(
                 running.Installation,
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
             if (runningStatus != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
                 return await CaptureFailedAsync(
                     runningStatus == IClaudeDesktopProcessController.ProcessStatus.Running
@@ -137,14 +132,14 @@ public sealed class ClaudeAccountService {
                         : CaptureOutcome.ProcessStatusUnknown,
                     "已辨識 Claude Desktop，請先正常結束後再保存帳號。",
                     operationCancellationToken
-                ).ConfigureAwait(false);
+                );
             }
         }
 
         IClaudeDesktopInstallationLocator.LocateResult locateResult = await ResolveStoppedSourceAsync(
             catalog.Profiles,
             operationCancellationToken
-        ).ConfigureAwait(false);
+        );
         if (locateResult.Status != IClaudeDesktopInstallationLocator.LocateStatus.Found
             || locateResult.Installation is null) {
             IdentityStatus identityStatus = locateResult.Status switch {
@@ -157,13 +152,13 @@ public sealed class ClaudeAccountService {
                 "請先開啟 Claude Desktop 供辨識，再正常結束後保存帳號。",
                 operationCancellationToken,
                 identityStatus
-            ).ConfigureAwait(false);
+            );
         }
 
         IClaudeDesktopProcessController.ProcessStatus beforeReadStatus = await ReadProcessStatusAsync(
             locateResult.Installation,
             operationCancellationToken
-        ).ConfigureAwait(false);
+        );
         if (beforeReadStatus != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
             CaptureOutcome outcome = beforeReadStatus == IClaudeDesktopProcessController.ProcessStatus.Running
                 ? CaptureOutcome.DesktopRunning
@@ -175,15 +170,14 @@ public sealed class ClaudeAccountService {
                 outcome,
                 message,
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
         }
 
         ClaudeDesktopIdentityReader.Result? identityResult = null;
         bool identityReadFailed = false;
         try {
             identityResult = await identityReader
-                .ReadAsync(locateResult.Installation, catalog.Profiles, operationCancellationToken)
-                .ConfigureAwait(false);
+                .ReadAsync(locateResult.Installation, catalog.Profiles, operationCancellationToken);
         } catch (OperationCanceledException) when (operationCancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -193,7 +187,7 @@ public sealed class ClaudeAccountService {
         IClaudeDesktopProcessController.ProcessStatus afterReadStatus = await ReadProcessStatusAsync(
             locateResult.Installation,
             operationCancellationToken
-        ).ConfigureAwait(false);
+        );
         if (afterReadStatus != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
             CaptureOutcome outcome = afterReadStatus == IClaudeDesktopProcessController.ProcessStatus.Running
                 ? CaptureOutcome.DesktopRunning
@@ -205,7 +199,7 @@ public sealed class ClaudeAccountService {
                 outcome,
                 message,
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
         }
 
         if (identityReadFailed || identityResult is null) {
@@ -213,7 +207,7 @@ public sealed class ClaudeAccountService {
                 CaptureOutcome.IdentityUnavailable,
                 "無法讀取或驗證 Claude Desktop 身分，未保存帳號。",
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
         }
 
         if (identityResult.Status != IdentityStatus.Verified
@@ -224,15 +218,14 @@ public sealed class ClaudeAccountService {
                 identityResult.Message ?? "Claude Desktop 身分尚未通過驗證，未保存帳號。",
                 operationCancellationToken,
                 identityResult.Status
-            ).ConfigureAwait(false);
+            );
         }
 
         IClaudeAccountRepository.SaveResult saveResult;
         ClaudeAccountProfile profile;
         try {
             await using IClaudeDesktopProfileStore.StableSnapshotLease snapshotLease = await profileStore
-                .CaptureStableSnapshotAsync(locateResult.Installation, operationCancellationToken)
-                .ConfigureAwait(false);
+                .CaptureStableSnapshotAsync(locateResult.Installation, operationCancellationToken);
             ClaudeAccountProfile.DesktopSnapshot desktopSnapshot = snapshotLease.Snapshot;
             if (desktopSnapshot.CookieSidecarSnapshotVersion != 1
                 || !IsBoundToInstallation(desktopSnapshot, locateResult.Installation)
@@ -250,16 +243,16 @@ public sealed class ClaudeAccountService {
                     "Claude Desktop 登入資料在保存期間發生變動，未保存帳號，請重試。",
                     operationCancellationToken,
                     IdentityStatus.Unknown
-                ).ConfigureAwait(false);
+                );
             }
 
-            if (!await snapshotLease.ValidateAsync(operationCancellationToken).ConfigureAwait(false)) {
+            if (!await snapshotLease.ValidateAsync(operationCancellationToken)) {
                 return await CaptureFailedAsync(
                     CaptureOutcome.BindingMismatch,
                     "Claude Desktop 登入資料在保存期間發生變動，未保存帳號，請重試。",
                     operationCancellationToken,
                     IdentityStatus.ReauthenticationRequired
-                ).ConfigureAwait(false);
+                );
             }
 
             ClaudeDesktopRootBinding? binding = locateResult.Installation.Binding;
@@ -273,7 +266,7 @@ public sealed class ClaudeAccountService {
                     "Claude Desktop 的資料已變動，未保存帳號，請重試。",
                     operationCancellationToken,
                     IdentityStatus.Unknown
-                ).ConfigureAwait(false);
+                );
             }
 
             ClaudeAccountProfile? existingProfile = null;
@@ -283,8 +276,7 @@ public sealed class ClaudeAccountService {
                 && profile.BindingId is not null
             )) {
                 ClaudeAccountProfile.DesktopSnapshot? existingSnapshot = await accountRepository
-                    .LoadDesktopSnapshotAsync(candidate.ProfileId, operationCancellationToken)
-                    .ConfigureAwait(false);
+                    .LoadDesktopSnapshotAsync(candidate.ProfileId, operationCancellationToken);
                 if (existingSnapshot is null) {
                     continue;
                 }
@@ -308,7 +300,7 @@ public sealed class ClaudeAccountService {
                             "此 Claude Desktop 與先前保存的來源不同，未保存帳號。",
                             operationCancellationToken,
                             IdentityStatus.Unknown
-                        ).ConfigureAwait(false);
+                        );
                     }
 
                     if (!SameSource(binding, existingBinding)) {
@@ -316,8 +308,7 @@ public sealed class ClaudeAccountService {
                     }
 
                     IClaudeDesktopInstallationLocator.LocateResult existingResolution = await installationLocator
-                        .ResolveBoundAsync(existingBinding, operationCancellationToken)
-                        .ConfigureAwait(false);
+                        .ResolveBoundAsync(existingBinding, operationCancellationToken);
                     if (existingResolution.Status != IClaudeDesktopInstallationLocator.LocateStatus.Found
                         || existingResolution.Installation?.Binding is null) {
                         continue;
@@ -329,7 +320,7 @@ public sealed class ClaudeAccountService {
                             "已有多個已保存帳號與目前帳號重複，未保存，請先移除重複的帳號。",
                             operationCancellationToken,
                             IdentityStatus.Unknown
-                        ).ConfigureAwait(false);
+                        );
                     }
 
                     savedBindingId = existingBinding.Source.BindingId;
@@ -344,7 +335,7 @@ public sealed class ClaudeAccountService {
                             "已有多個已保存帳號與目前帳號重複，未保存，請先移除重複的帳號。",
                             operationCancellationToken,
                             IdentityStatus.Unknown
-                        ).ConfigureAwait(false);
+                        );
                     }
 
                     existingProfile = candidate;
@@ -376,7 +367,7 @@ public sealed class ClaudeAccountService {
             IClaudeDesktopProcessController.ProcessStatus beforeSaveStatus = await ReadProcessStatusAsync(
                 locateResult.Installation,
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
             if (beforeSaveStatus != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
                 CaptureOutcome outcome = beforeSaveStatus == IClaudeDesktopProcessController.ProcessStatus.Running
                     ? CaptureOutcome.DesktopRunning
@@ -388,21 +379,20 @@ public sealed class ClaudeAccountService {
                     outcome,
                     message,
                     operationCancellationToken
-                ).ConfigureAwait(false);
+                );
             }
 
-            if (!await snapshotLease.ValidateAsync(operationCancellationToken).ConfigureAwait(false)) {
+            if (!await snapshotLease.ValidateAsync(operationCancellationToken)) {
                 return await CaptureFailedAsync(
                     CaptureOutcome.BindingMismatch,
                     "Claude Desktop 登入資料在保存期間發生變動，未保存帳號，請重試。",
                     operationCancellationToken,
                     IdentityStatus.ReauthenticationRequired
-                ).ConfigureAwait(false);
+                );
             }
 
             saveResult = await accountRepository
-                .SaveProfileAsync(profile, desktopSnapshot, catalog.Sha256, operationCancellationToken)
-                .ConfigureAwait(false);
+                .SaveProfileAsync(profile, desktopSnapshot, catalog.Sha256, operationCancellationToken);
         } catch (OperationCanceledException) when (operationCancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -410,7 +400,7 @@ public sealed class ClaudeAccountService {
                 CaptureOutcome.Failed,
                 "無法安全保存 Claude Desktop 登入資料。",
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
         }
 
         if (!saveResult.Saved || saveResult.Snapshot is null) {
@@ -420,7 +410,7 @@ public sealed class ClaudeAccountService {
                     ? "Claude 帳號清單已在其他作業中更新。請重新載入後再保存。"
                     : "無法安全保存 Claude 帳號。",
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
         }
 
         ClaudeAccountProfile savedProfile = saveResult.Snapshot.Profiles.FirstOrDefault(
@@ -532,19 +522,16 @@ public sealed class ClaudeAccountService {
 
     private async Task<PageState> LoadPageStateCoreAsync(CancellationToken cancellationToken) {
         IClaudeAccountRepository.Snapshot catalog = await accountRepository
-            .LoadProfilesAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .LoadProfilesAsync(cancellationToken);
         ClaudeSwitchTransaction? transaction = await accountRepository
-            .LoadSwitchTransactionAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .LoadSwitchTransactionAsync(cancellationToken);
         if (transaction?.CurrentStage is ClaudeSwitchTransaction.Stage.Committed
             or ClaudeSwitchTransaction.Stage.RolledBack) {
             transaction = null;
         }
 
         IClaudeDesktopInstallationLocator.ObservationResult observationResult = await installationLocator
-            .ObserveRunningAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .ObserveRunningAsync(cancellationToken);
         IClaudeDesktopInstallationLocator.LocateResult locateResult;
         if (observationResult.Status == IClaudeDesktopInstallationLocator.LocateStatus.Found
             && observationResult.Observation is not null
@@ -553,7 +540,7 @@ public sealed class ClaudeAccountService {
             pendingObservation = observationResult.Observation;
             locateResult = new(observationResult.Status, observationResult.Installation, null);
         } else {
-            locateResult = await ResolveStoppedSourceAsync(catalog.Profiles, cancellationToken).ConfigureAwait(false);
+            locateResult = await ResolveStoppedSourceAsync(catalog.Profiles, cancellationToken);
             if (locateResult.Status != IClaudeDesktopInstallationLocator.LocateStatus.Found
                 && observationResult.Status == IClaudeDesktopInstallationLocator.LocateStatus.Ambiguous) {
                 locateResult = new(observationResult.Status, null, observationResult.FailureCode);
@@ -561,7 +548,7 @@ public sealed class ClaudeAccountService {
         }
         IClaudeDesktopProcessController.ProcessStatus processStatus = locateResult.Installation is null
             ? IClaudeDesktopProcessController.ProcessStatus.Unknown
-            : await ReadProcessStatusAsync(locateResult.Installation, cancellationToken).ConfigureAwait(false);
+            : await ReadProcessStatusAsync(locateResult.Installation, cancellationToken);
 
         CurrentIdentity currentIdentity;
         if (IsRecoveryRequired(transaction)) {
@@ -589,8 +576,7 @@ public sealed class ClaudeAccountService {
         } else {
             try {
                 ClaudeDesktopIdentityReader.Result identity = await identityReader
-                    .ReadAsync(locateResult.Installation, catalog.Profiles, cancellationToken)
-                    .ConfigureAwait(false);
+                    .ReadAsync(locateResult.Installation, catalog.Profiles, cancellationToken);
                 currentIdentity = new(
                     identity.Status,
                     identity.AccountUuid,
@@ -626,8 +612,7 @@ public sealed class ClaudeAccountService {
     ) {
         if (pendingObservation is not null) {
             return await installationLocator
-                .ResolveObservationAfterStopAsync(pendingObservation, cancellationToken)
-                .ConfigureAwait(false);
+                .ResolveObservationAfterStopAsync(pendingObservation, cancellationToken);
         }
 
         IClaudeDesktopInstallationLocator.LocateResult? resolved = null;
@@ -635,8 +620,7 @@ public sealed class ClaudeAccountService {
             candidate.ProvenanceSchemaVersion == 1 && candidate.BindingId is not null
         )) {
             ClaudeAccountProfile.DesktopSnapshot? snapshot = await accountRepository
-                .LoadDesktopSnapshotAsync(profile.ProfileId, cancellationToken)
-                .ConfigureAwait(false);
+                .LoadDesktopSnapshotAsync(profile.ProfileId, cancellationToken);
             if (snapshot is null) {
                 continue;
             }
@@ -648,8 +632,7 @@ public sealed class ClaudeAccountService {
                 }
 
                 IClaudeDesktopInstallationLocator.LocateResult candidate = await installationLocator
-                    .ResolveBoundAsync(snapshot.RootBinding, cancellationToken)
-                    .ConfigureAwait(false);
+                    .ResolveBoundAsync(snapshot.RootBinding, cancellationToken);
                 if (candidate.Status != IClaudeDesktopInstallationLocator.LocateStatus.Found
                     || candidate.Installation?.Binding is not ClaudeDesktopRootBinding candidateBinding) {
                     continue;
@@ -677,7 +660,7 @@ public sealed class ClaudeAccountService {
     ) {
         PageState state;
         try {
-            state = await LoadPageStateCoreAsync(cancellationToken).ConfigureAwait(false);
+            state = await LoadPageStateCoreAsync(cancellationToken);
             if (identityStatus is IdentityStatus status) {
                 state = state with { CurrentIdentity = state.CurrentIdentity with { Status = status, Message = message } };
             } else {
@@ -701,7 +684,7 @@ public sealed class ClaudeAccountService {
         CancellationToken cancellationToken
     ) {
         try {
-            return await processController.GetStatusAsync(installation, cancellationToken).ConfigureAwait(false);
+            return await processController.GetStatusAsync(installation, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -815,13 +798,11 @@ public sealed class ClaudeAccountService {
         CancellationToken cancellationToken
     ) {
         await using ClaudeOperationGate.Lease lease = await operationGate
-            .EnterAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .EnterAsync(cancellationToken);
 
         CancellationToken operationCancellationToken = lease.CancellationToken;
         ClaudeSwitchTransaction? transaction = await accountRepository
-            .LoadSwitchTransactionAsync(operationCancellationToken)
-            .ConfigureAwait(false);
+            .LoadSwitchTransactionAsync(operationCancellationToken);
         if (transaction is not null
             && transaction.CurrentStage is not ClaudeSwitchTransaction.Stage.Committed
                 and not ClaudeSwitchTransaction.Stage.RolledBack) {
@@ -829,8 +810,7 @@ public sealed class ClaudeAccountService {
         }
 
         IClaudeAccountRepository.Snapshot catalog = await accountRepository
-            .LoadProfilesAsync(operationCancellationToken)
-            .ConfigureAwait(false);
+            .LoadProfilesAsync(operationCancellationToken);
         List<ClaudeAccountProfile> profiles = [.. catalog.Profiles];
         int index = profiles.FindIndex(profile => profile.ProfileId == profileId);
         if (index < 0) {
@@ -842,8 +822,7 @@ public sealed class ClaudeAccountService {
         }
 
         IClaudeAccountRepository.SaveResult save = await accountRepository
-            .SaveCatalogMetadataAsync(profiles, catalog.Sha256, operationCancellationToken)
-            .ConfigureAwait(false);
+            .SaveCatalogMetadataAsync(profiles, catalog.Sha256, operationCancellationToken);
         if (!save.Saved || save.Snapshot is null) {
             return new(
                 false,

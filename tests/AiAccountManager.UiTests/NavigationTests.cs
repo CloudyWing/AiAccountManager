@@ -51,6 +51,7 @@ public sealed class NavigationTests {
 
     [TestCase("Claude", "Claude 帳號")]
     [TestCase("Codex", "Codex 帳號")]
+    [TestCase("Antigravity", "Antigravity 額度")]
     [TestCase("設定", "設定")]
     [TestCase("儀表板", "儀表板")]
     public void NavMenu_OpensSelectedPage(string linkName, string expectedTitle) {

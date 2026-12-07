@@ -76,7 +76,7 @@ public sealed class ExclusiveOperationCoordinator {
             cancellationToken,
             applicationStopping.Token
         );
-        await updateGate.WaitAsync(linkedSource.Token).ConfigureAwait(false);
+        await updateGate.WaitAsync(linkedSource.Token);
         Task waitTask;
 
         lock (sync) {
@@ -94,7 +94,7 @@ public sealed class ExclusiveOperationCoordinator {
         }
 
         try {
-            await waitTask.WaitAsync(linkedSource.Token).ConfigureAwait(false);
+            await waitTask.WaitAsync(linkedSource.Token);
             return new UpdateLease(this);
         } catch {
             ReleaseUpdate();
@@ -133,7 +133,7 @@ public sealed class ExclusiveOperationCoordinator {
                 waitTask = operationsIdle.Task;
             }
 
-            await waitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await waitTask.WaitAsync(cancellationToken);
         }
     }
 
@@ -165,7 +165,7 @@ public sealed class ExclusiveOperationCoordinator {
                 waitTask = updateReleased.Task;
             }
 
-            await waitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await waitTask.WaitAsync(cancellationToken);
         }
 
         CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(
@@ -174,7 +174,7 @@ public sealed class ExclusiveOperationCoordinator {
         );
         try {
             if (profileGate is not null) {
-                await profileGate.WaitAsync(operationCancellation.Token).ConfigureAwait(false);
+                await profileGate.WaitAsync(operationCancellation.Token);
             }
 
             return new OperationLease(this, profileGate, operationCancellation);

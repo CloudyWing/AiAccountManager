@@ -55,7 +55,7 @@ public sealed class WindowsCodexLocalAuthIdentityReader : ICodexLocalAuthIdentit
 
     /// <inheritdoc />
     public async Task<CodexLocalAuthReadResult> ReadCurrentAsync(CancellationToken cancellationToken) {
-        return (await ReadWithRetryAsync(captureContent: false, cancellationToken).ConfigureAwait(false)).Result;
+        return (await ReadWithRetryAsync(captureContent: false, cancellationToken)).Result;
     }
 
     /// <summary>
@@ -99,16 +99,16 @@ public sealed class WindowsCodexLocalAuthIdentityReader : ICodexLocalAuthIdentit
     ) {
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                return await ReadOnceAsync(captureContent, cancellationToken).ConfigureAwait(false);
+                return await ReadOnceAsync(captureContent, cancellationToken);
             } catch (ReaderFailure failure) when (failure.IsRetryable && attempt == 0) {
-                await Task.Delay(TimeSpan.FromMilliseconds(150), cancellationToken).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(150), cancellationToken);
             } catch (ReaderFailure failure) {
                 return (Failure(failure.Status), null);
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 throw;
             } catch (IOException failure) when (IsSharingViolation(failure)) {
                 if (attempt == 0) {
-                    await Task.Delay(TimeSpan.FromMilliseconds(150), cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromMilliseconds(150), cancellationToken);
                 } else {
                     return (Failure(CodexLocalAuthReadStatus.SharingViolation), null);
                 }
@@ -139,7 +139,7 @@ public sealed class WindowsCodexLocalAuthIdentityReader : ICodexLocalAuthIdentit
 
         byte[] authBytes = new byte[MaximumAuthFileBytes + 1];
         try {
-            int bytesRead = await ReadBoundedAsync(stream, authBytes, cancellationToken).ConfigureAwait(false);
+            int bytesRead = await ReadBoundedAsync(stream, authBytes, cancellationToken);
             FileIdentity after = GetFileIdentity(handle);
             try {
                 EnsurePathIsSafe();
@@ -258,7 +258,7 @@ public sealed class WindowsCodexLocalAuthIdentityReader : ICodexLocalAuthIdentit
             int count = await stream.ReadAsync(
                 buffer.AsMemory(total, buffer.Length - total),
                 cancellationToken
-            ).ConfigureAwait(false);
+            );
             if (count == 0) {
                 break;
             }

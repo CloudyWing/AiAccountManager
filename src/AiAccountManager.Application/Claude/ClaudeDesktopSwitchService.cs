@@ -67,11 +67,9 @@ public sealed class ClaudeDesktopSwitchService {
     /// <returns>切換預覽及可否繼續的原因。</returns>
     public async Task<SwitchPreview> PreviewSwitchAsync(Guid targetProfileId, CancellationToken cancellationToken) {
         await using ClaudeOperationGate.Lease lease = await operationGate
-            .EnterAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .EnterAsync(cancellationToken);
 
-        SwitchPreview preview = await BuildPreviewCoreAsync(targetProfileId, lease.CancellationToken)
-            .ConfigureAwait(false);
+        SwitchPreview preview = await BuildPreviewCoreAsync(targetProfileId, lease.CancellationToken);
         StateChanged?.Invoke(this, EventArgs.Empty);
         return preview;
     }
@@ -94,13 +92,12 @@ public sealed class ClaudeDesktopSwitchService {
         }
 
         await using ClaudeOperationGate.Lease lease = await operationGate
-            .EnterAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .EnterAsync(cancellationToken);
         CancellationToken operationCancellationToken = lease.CancellationToken;
         SwitchPreview currentPreview = await BuildPreviewCoreAsync(
             confirmedPreview.TargetProfile.ProfileId,
             operationCancellationToken
-        ).ConfigureAwait(false);
+        );
         if (!currentPreview.CanProceed
             || currentPreview.SourceProfile is null
             || currentPreview.TargetProfile is null) {
@@ -118,8 +115,7 @@ public sealed class ClaudeDesktopSwitchService {
         }
 
         IClaudeDesktopInstallationLocator.LocateResult locateResult = await ResolveProfileInstallationAsync(
-                currentPreview.TargetProfile.ProfileId, allowRunningObservation: true, operationCancellationToken)
-            .ConfigureAwait(false);
+                currentPreview.TargetProfile.ProfileId, allowRunningObservation: true, operationCancellationToken);
         if (locateResult.Status != IClaudeDesktopInstallationLocator.LocateStatus.Found
             || locateResult.Installation is null) {
             return new(SwitchOutcome.Blocked, null, "無法唯一辨識受支援的 Claude Desktop 安裝。");
@@ -128,8 +124,7 @@ public sealed class ClaudeDesktopSwitchService {
         IClaudeDesktopInstallationLocator.Installation installation = locateResult.Installation;
 
         IClaudeAccountRepository.Snapshot catalog = await accountRepository
-            .LoadProfilesAsync(operationCancellationToken)
-            .ConfigureAwait(false);
+            .LoadProfilesAsync(operationCancellationToken);
         ClaudeAccountProfile? sourceProfile = catalog.Profiles.FirstOrDefault(
             profile => profile.ProfileId == currentPreview.SourceProfile.ProfileId
         );
@@ -144,8 +139,7 @@ public sealed class ClaudeDesktopSwitchService {
         }
 
         ClaudeAccountProfile.DesktopSnapshot? targetSnapshot = await accountRepository
-            .LoadDesktopSnapshotAsync(targetProfile.ProfileId, operationCancellationToken)
-            .ConfigureAwait(false);
+            .LoadDesktopSnapshotAsync(targetProfile.ProfileId, operationCancellationToken);
         if (targetSnapshot is null
             || !IsProfileSnapshot(targetProfile, targetSnapshot, locateResult.Installation)
             || !HasCompleteCookieSidecarSnapshot(targetSnapshot)) {
@@ -156,8 +150,7 @@ public sealed class ClaudeDesktopSwitchService {
         IClaudeDesktopProcessController.ProcessStatus initialProcessStatus;
         try {
             initialProcessStatus = await processController
-                .GetStatusAsync(locateResult.Installation, operationCancellationToken)
-                .ConfigureAwait(false);
+                .GetStatusAsync(locateResult.Installation, operationCancellationToken);
         } catch (OperationCanceledException) when (operationCancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -183,8 +176,7 @@ public sealed class ClaudeDesktopSwitchService {
             RootBinding: targetSnapshot.RootBinding
         );
         try {
-            await accountRepository.SaveSwitchTransactionAsync(transaction, operationCancellationToken)
-                .ConfigureAwait(false);
+            await accountRepository.SaveSwitchTransactionAsync(transaction, operationCancellationToken);
         } catch (OperationCanceledException) when (operationCancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -193,15 +185,14 @@ public sealed class ClaudeDesktopSwitchService {
 
         try {
             bool closed = await processController
-                .CloseGracefullyAsync(locateResult.Installation, CloseTimeout, operationCancellationToken)
-                .ConfigureAwait(false);
+                .CloseGracefullyAsync(locateResult.Installation, CloseTimeout, operationCancellationToken);
             if (!closed) {
                 transaction = await SaveStageAsync(
                     transaction,
                     ClaudeSwitchTransaction.Stage.RolledBack,
                     null,
                     operationCancellationToken
-                ).ConfigureAwait(false);
+                );
                 return new(SwitchOutcome.FailedRolledBack, transaction, "Claude Desktop 未能正常關閉，沒有修改設定或 Session。");
             }
 
@@ -209,10 +200,9 @@ public sealed class ClaudeDesktopSwitchService {
                 locateResult.Installation,
                 operationCancellationToken,
                 "desktop_restarted_after_close"
-            ).ConfigureAwait(false);
+            );
 
-            IClaudeDesktopInstallationLocator.LocateResult rebound = await installationLocator.ResolveBoundAsync(transaction.RootBinding!, operationCancellationToken)
-                .ConfigureAwait(false);
+            IClaudeDesktopInstallationLocator.LocateResult rebound = await installationLocator.ResolveBoundAsync(transaction.RootBinding!, operationCancellationToken);
             if (rebound.Status != IClaudeDesktopInstallationLocator.LocateStatus.Found
                 || rebound.Installation is not { } reboundInstallation) {
                 throw new SwitchOperationException("source_binding_changed_after_close");
@@ -226,16 +216,15 @@ public sealed class ClaudeDesktopSwitchService {
                 ClaudeSwitchTransaction.Stage.DesktopClosed,
                 null,
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
 
             ClaudeDesktopIdentityReader.Result sourceIdentity = await identityReader
-                .ReadAsync(locateResult.Installation, catalog.Profiles, operationCancellationToken)
-                .ConfigureAwait(false);
+                .ReadAsync(locateResult.Installation, catalog.Profiles, operationCancellationToken);
             await RequireDesktopStoppedAsync(
                 locateResult.Installation,
                 operationCancellationToken,
                 "desktop_restarted_during_source_capture"
-            ).ConfigureAwait(false);
+            );
             if (!MatchesProfile(sourceIdentity, sourceProfile)) {
                 throw new SwitchOperationException("source_identity_changed");
             }
@@ -247,17 +236,17 @@ public sealed class ClaudeDesktopSwitchService {
                 locateResult.Installation,
                 sourceIdentity.MaskedEmail,
                 operationCancellationToken
-            ).ConfigureAwait(false);
-            catalog = await accountRepository.LoadProfilesAsync(operationCancellationToken).ConfigureAwait(false);
+            );
+            catalog = await accountRepository.LoadProfilesAsync(operationCancellationToken);
             transaction = await SaveStageAsync(
                 transaction with { SourceProfileRevision = sourceProfile.ProfileRevision },
                 ClaudeSwitchTransaction.Stage.SourceCaptured,
                 null,
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
 
             await profileStore.PrepareRestoreAsync(locateResult.Installation, targetSnapshot, transaction.TransactionId,
-                operationCancellationToken).ConfigureAwait(false);
+                operationCancellationToken);
 
             if (historyService is not null) {
                 transaction = await SaveStageAsync(
@@ -265,18 +254,18 @@ public sealed class ClaudeDesktopSwitchService {
                     ClaudeSwitchTransaction.Stage.TargetBackedUp,
                     null,
                     operationCancellationToken
-                ).ConfigureAwait(false);
+                );
                 transaction = await SaveStageAsync(
                     transaction,
                     ClaudeSwitchTransaction.Stage.HistoryPreparationStarted,
                     null,
                     operationCancellationToken
-                ).ConfigureAwait(false);
+                );
                 await RequireDesktopStoppedAsync(
                     locateResult.Installation,
                     operationCancellationToken,
                     "desktop_restarted_before_history_prepare"
-                ).ConfigureAwait(false);
+                );
                 ClaudeSessionHistorySyncService.PreparationResult preparation = await historyService
                     .PrepareReplacementAsync(
                         locateResult.Installation,
@@ -284,8 +273,7 @@ public sealed class ClaudeDesktopSwitchService {
                         targetProfile,
                         transaction.TransactionId,
                         operationCancellationToken
-                    )
-                    .ConfigureAwait(false);
+                    );
                 if (preparation.Status != IClaudeSessionHistoryStore.ValidationStatus.Valid) {
                     throw new SwitchOperationException("source_history_invalid");
                 }
@@ -300,37 +288,37 @@ public sealed class ClaudeDesktopSwitchService {
                     ClaudeSwitchTransaction.Stage.HistoryPrepared,
                     null,
                     operationCancellationToken
-                ).ConfigureAwait(false);
+                );
                 transaction = await SaveStageAsync(
                     transaction,
                     ClaudeSwitchTransaction.Stage.HistoryApplyStarted,
                     null,
                     operationCancellationToken
-                ).ConfigureAwait(false);
+                );
                 await RequireDesktopStoppedAsync(
                     locateResult.Installation,
                     operationCancellationToken,
                     "desktop_restarted_before_history_apply"
-                ).ConfigureAwait(false);
+                );
                 await historyService.ApplyReplacementAsync(
                     locateResult.Installation,
                     targetProfile,
                     transaction.TransactionId,
                     operationCancellationToken
-                ).ConfigureAwait(false);
+                );
                 transaction = await SaveStageAsync(
                     transaction,
                     ClaudeSwitchTransaction.Stage.HistoryApplied,
                     null,
                     operationCancellationToken
-                ).ConfigureAwait(false);
+                );
             } else {
                 transaction = await SaveStageAsync(
                     transaction,
                     ClaudeSwitchTransaction.Stage.TargetBackedUp,
                     null,
                     operationCancellationToken
-                ).ConfigureAwait(false);
+                );
             }
 
             transaction = await SaveStageAsync(
@@ -338,38 +326,35 @@ public sealed class ClaudeDesktopSwitchService {
                 ClaudeSwitchTransaction.Stage.TargetAuthApplyStarted,
                 null,
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
             await RequireDesktopStoppedAsync(
                 locateResult.Installation,
                 operationCancellationToken,
                 "desktop_restarted_before_auth_apply"
-            ).ConfigureAwait(false);
-            await profileStore.ApplyRestoreAsync(locateResult.Installation, transaction.TransactionId, operationCancellationToken)
-                .ConfigureAwait(false);
+            );
+            await profileStore.ApplyRestoreAsync(locateResult.Installation, transaction.TransactionId, operationCancellationToken);
             transaction = await SaveStageAsync(
                 transaction,
                 ClaudeSwitchTransaction.Stage.TargetAuthApplied,
                 null,
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
             transaction = await SaveStageAsync(
                 transaction,
                 ClaudeSwitchTransaction.Stage.TargetLaunchStarted,
                 null,
                 operationCancellationToken
-            ).ConfigureAwait(false);
-            await processController.LaunchAsync(locateResult.Installation, operationCancellationToken)
-                .ConfigureAwait(false);
+            );
+            await processController.LaunchAsync(locateResult.Installation, operationCancellationToken);
             transaction = await SaveStageAsync(
                 transaction,
                 ClaudeSwitchTransaction.Stage.TargetLaunched,
                 null,
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
 
             ClaudeDesktopIdentityReader.Result targetIdentity = await identityReader
-                .ReadAsync(locateResult.Installation, catalog.Profiles, operationCancellationToken)
-                .ConfigureAwait(false);
+                .ReadAsync(locateResult.Installation, catalog.Profiles, operationCancellationToken);
             if (!MatchesProfile(targetIdentity, targetProfile)) {
                 throw new SwitchOperationException("target_identity_unverified");
             }
@@ -379,19 +364,19 @@ public sealed class ClaudeDesktopSwitchService {
                 ClaudeSwitchTransaction.Stage.TargetVerified,
                 null,
                 operationCancellationToken
-            ).ConfigureAwait(false);
+            );
             {
                 transaction = await SaveStageAsync(
                     transaction,
                     ClaudeSwitchTransaction.Stage.CommittedCleanupPending,
                     null,
                     CancellationToken.None
-                ).ConfigureAwait(false);
+                );
                 SwitchResult cleanupResult = await RetryCommittedCleanupAsync(
                     transaction,
                     locateResult.Installation,
                     CancellationToken.None
-                ).ConfigureAwait(false);
+                );
                 StateChanged?.Invoke(this, EventArgs.Empty);
                 return new(
                     SwitchOutcome.Succeeded,
@@ -407,19 +392,19 @@ public sealed class ClaudeDesktopSwitchService {
                 transaction,
                 installation,
                 "operation_cancelled"
-            ).ConfigureAwait(false);
+            );
         } catch (SwitchOperationException exception) {
             return await RollBackAfterFailureAsync(
                 transaction,
                 installation,
                 exception.FailureCode
-            ).ConfigureAwait(false);
+            );
         } catch (Exception) {
             return await RollBackAfterFailureAsync(
                 transaction,
                 installation,
                 "switch_failed"
-            ).ConfigureAwait(false);
+            );
         }
     }
 
@@ -430,12 +415,10 @@ public sealed class ClaudeDesktopSwitchService {
     /// <returns>回復成功或仍需人工處理的結果。</returns>
     public async Task<SwitchResult> RecoverPendingSwitchAsync(CancellationToken cancellationToken) {
         await using ClaudeOperationGate.Lease lease = await operationGate
-            .EnterAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .EnterAsync(cancellationToken);
 
         ClaudeSwitchTransaction? transaction = await accountRepository
-            .LoadSwitchTransactionAsync(lease.CancellationToken)
-            .ConfigureAwait(false);
+            .LoadSwitchTransactionAsync(lease.CancellationToken);
         if (transaction is not null && (ClaudeAccountService.IsRecoveryRequired(transaction) || IsCommittedCleanupPending(transaction))
             && !HasTrustedProvenance(transaction)) {
             return new(SwitchOutcome.RecoveryRequired, transaction, "無法自動確認上次切換的狀態，資料已保留。");
@@ -444,7 +427,7 @@ public sealed class ClaudeDesktopSwitchService {
             return await RetryCommittedCleanupAsync(
                 transaction!,
                 lease.CancellationToken
-            ).ConfigureAwait(false);
+            );
         }
 
         if (!ClaudeAccountService.IsRecoveryRequired(transaction)) {
@@ -452,61 +435,54 @@ public sealed class ClaudeDesktopSwitchService {
         }
 
         IClaudeDesktopInstallationLocator.ObservationResult observed = await installationLocator
-            .ObserveRunningAsync(lease.CancellationToken).ConfigureAwait(false);
+            .ObserveRunningAsync(lease.CancellationToken);
         if (observed.Status == IClaudeDesktopInstallationLocator.LocateStatus.Found
             && (observed.Observation is null || observed.Installation is null)) {
-            return await RecordInstallationRecoveryFailureAsync(transaction!, "running-installation-mismatch")
-                .ConfigureAwait(false);
+            return await RecordInstallationRecoveryFailureAsync(transaction!, "running-installation-mismatch");
         }
         if (observed.Status == IClaudeDesktopInstallationLocator.LocateStatus.Found
             && observed.Installation is IClaudeDesktopInstallationLocator.Installation running) {
             if (observed.Observation is null
                 || !string.Equals(observed.Observation.InstallationId, transaction!.InstallationId, StringComparison.Ordinal)
                 || !string.Equals(running.InstallationId, transaction.InstallationId, StringComparison.Ordinal)) {
-                return await RecordInstallationRecoveryFailureAsync(transaction!, "running-installation-mismatch")
-                    .ConfigureAwait(false);
+                return await RecordInstallationRecoveryFailureAsync(transaction!, "running-installation-mismatch");
             }
 
-            IClaudeDesktopProcessController.ProcessStatus status = await ReadProcessStatusAsync(running, lease.CancellationToken)
-                .ConfigureAwait(false);
+            IClaudeDesktopProcessController.ProcessStatus status = await ReadProcessStatusAsync(running, lease.CancellationToken);
             if (status == IClaudeDesktopProcessController.ProcessStatus.Unknown) {
-                return await RecordRecoveryRequiredAsync(transaction!, "process_status_unknown").ConfigureAwait(false);
+                return await RecordRecoveryRequiredAsync(transaction!, "process_status_unknown");
             }
             if (status == IClaudeDesktopProcessController.ProcessStatus.Running) {
-                bool closed = await processController.CloseGracefullyAsync(running, CloseTimeout, lease.CancellationToken)
-                    .ConfigureAwait(false);
+                bool closed = await processController.CloseGracefullyAsync(running, CloseTimeout, lease.CancellationToken);
                 if (!closed) {
-                    return await RecordRecoveryRequiredAsync(transaction!, "rollback_close_timeout").ConfigureAwait(false);
+                    return await RecordRecoveryRequiredAsync(transaction!, "rollback_close_timeout");
                 }
-                if (await ReadProcessStatusAsync(running, lease.CancellationToken).ConfigureAwait(false)
+                if (await ReadProcessStatusAsync(running, lease.CancellationToken)
                     != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
-                    return await RecordRecoveryRequiredAsync(transaction!, "rollback_process_still_running").ConfigureAwait(false);
+                    return await RecordRecoveryRequiredAsync(transaction!, "rollback_process_still_running");
                 }
             }
         }
 
         IClaudeDesktopInstallationLocator.LocateResult locateResult = await installationLocator
-            .ResolveBoundAsync(transaction!.RootBinding!, lease.CancellationToken)
-            .ConfigureAwait(false);
+            .ResolveBoundAsync(transaction!.RootBinding!, lease.CancellationToken);
         if (locateResult.Status != IClaudeDesktopInstallationLocator.LocateStatus.Found
             || locateResult.Installation is null) {
-            return await RecordInstallationRecoveryFailureAsync(transaction!, locateResult.FailureCode)
-                .ConfigureAwait(false);
+            return await RecordInstallationRecoveryFailureAsync(transaction!, locateResult.FailureCode);
         }
         if (!string.Equals(
                 locateResult.Installation.InstallationId,
                 transaction!.InstallationId,
                 StringComparison.Ordinal
             )) {
-            return await RecordInstallationRecoveryFailureAsync(transaction!, "installation-id-mismatch")
-                .ConfigureAwait(false);
+            return await RecordInstallationRecoveryFailureAsync(transaction!, "installation-id-mismatch");
         }
 
         return await RollBackAfterFailureAsync(
             transaction!,
             locateResult.Installation,
             transaction!.SwitchFailureCode ?? transaction.FailureCode ?? "recovery_requested"
-        ).ConfigureAwait(false);
+        );
     }
 
     private async Task<SwitchResult> RecordInstallationRecoveryFailureAsync(
@@ -517,8 +493,7 @@ public sealed class ClaudeDesktopSwitchService {
             .Take(64)
             .Select(character => character is >= 'a' and <= 'z' or >= '0' and <= '9' or '-' ? character : '-')
             .ToArray());
-        SwitchResult result = await RecordRecoveryRequiredAsync(transaction, $"installation_unavailable:{code}")
-            .ConfigureAwait(false);
+        SwitchResult result = await RecordRecoveryRequiredAsync(transaction, $"installation_unavailable:{code}");
         return result with { Message = DescribeInstallationFailure(code) };
     }
 
@@ -540,7 +515,7 @@ public sealed class ClaudeDesktopSwitchService {
     private async Task<SwitchPreview> BuildPreviewCoreAsync(Guid targetProfileId, CancellationToken cancellationToken) {
         IClaudeAccountRepository.Snapshot catalog;
         try {
-            catalog = await accountRepository.LoadProfilesAsync(cancellationToken).ConfigureAwait(false);
+            catalog = await accountRepository.LoadProfilesAsync(cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -549,7 +524,7 @@ public sealed class ClaudeDesktopSwitchService {
 
         ClaudeSwitchTransaction? transaction;
         try {
-            transaction = await accountRepository.LoadSwitchTransactionAsync(cancellationToken).ConfigureAwait(false);
+            transaction = await accountRepository.LoadSwitchTransactionAsync(cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -560,7 +535,7 @@ public sealed class ClaudeDesktopSwitchService {
             SwitchResult cleanupResult = await RetryCommittedCleanupAsync(
                 transaction!,
                 cancellationToken
-            ).ConfigureAwait(false);
+            );
             if (cleanupResult.Outcome != SwitchOutcome.Succeeded) {
                 return SwitchPreview.Failed(
                     PreviewOutcome.CleanupPending,
@@ -586,8 +561,7 @@ public sealed class ClaudeDesktopSwitchService {
 
         IClaudeDesktopInstallationLocator.LocateResult locateResult;
         try {
-            locateResult = await ResolveProfileInstallationAsync(targetProfileId, allowRunningObservation: true, cancellationToken)
-                .ConfigureAwait(false);
+            locateResult = await ResolveProfileInstallationAsync(targetProfileId, allowRunningObservation: true, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -621,8 +595,7 @@ public sealed class ClaudeDesktopSwitchService {
         ClaudeDesktopIdentityReader.Result currentIdentity;
         try {
             currentIdentity = await identityReader
-                .ReadAsync(locateResult.Installation, catalog.Profiles, cancellationToken)
-                .ConfigureAwait(false);
+                .ReadAsync(locateResult.Installation, catalog.Profiles, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -644,8 +617,7 @@ public sealed class ClaudeDesktopSwitchService {
         ClaudeAccountProfile.DesktopSnapshot? sourceSnapshot;
         try {
             sourceSnapshot = await accountRepository
-                .LoadDesktopSnapshotAsync(sourceProfile.ProfileId, cancellationToken)
-                .ConfigureAwait(false);
+                .LoadDesktopSnapshotAsync(sourceProfile.ProfileId, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -666,8 +638,7 @@ public sealed class ClaudeDesktopSwitchService {
         ClaudeAccountProfile.DesktopSnapshot? targetSnapshot;
         try {
             targetSnapshot = await accountRepository
-                .LoadDesktopSnapshotAsync(targetProfile.ProfileId, cancellationToken)
-                .ConfigureAwait(false);
+                .LoadDesktopSnapshotAsync(targetProfile.ProfileId, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -690,7 +661,7 @@ public sealed class ClaudeDesktopSwitchService {
             targetProfile,
             targetSnapshot,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         if (!targetVerification.Verified) {
             return SwitchPreview.Failed(
                 targetVerification.ReauthenticationRequired
@@ -706,8 +677,7 @@ public sealed class ClaudeDesktopSwitchService {
         IClaudeDesktopProcessController.ProcessStatus processStatus;
         try {
             processStatus = await processController
-                .GetStatusAsync(locateResult.Installation, cancellationToken)
-                .ConfigureAwait(false);
+                .GetStatusAsync(locateResult.Installation, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -723,8 +693,7 @@ public sealed class ClaudeDesktopSwitchService {
         int? targetSessionCount = null;
         if (historyService is not null) {
             ClaudeSessionHistorySyncService.PreviewResult history = await historyService
-                .PreviewReplacementAsync(locateResult.Installation, sourceProfile, targetProfile, cancellationToken)
-                .ConfigureAwait(false);
+                .PreviewReplacementAsync(locateResult.Installation, sourceProfile, targetProfile, cancellationToken);
             if (!history.CanProceed) {
                 return SwitchPreview.Failed(PreviewOutcome.HistoryUnavailable, sourceProfile, targetProfile, true,
                     "無法讀取來源帳號的 Code Session 資料，未開始切換。") with {
@@ -774,8 +743,7 @@ public sealed class ClaudeDesktopSwitchService {
         foreach (IClaudeDesktopProfileStore.TokenCandidate candidate in candidates) {
             IClaudeOAuthClient.ProfileResult result;
             try {
-                result = await oauthClient.GetProfileAsync(candidate.AccessToken, cancellationToken)
-                    .ConfigureAwait(false);
+                result = await oauthClient.GetProfileAsync(candidate.AccessToken, cancellationToken);
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 throw;
             } catch (Exception) {
@@ -813,7 +781,7 @@ public sealed class ClaudeDesktopSwitchService {
 
         IClaudeDesktopInstallationLocator.LocateResult locateResult;
         try {
-            locateResult = await installationLocator.ResolveBoundAsync(transaction.RootBinding!, cancellationToken).ConfigureAwait(false);
+            locateResult = await installationLocator.ResolveBoundAsync(transaction.RootBinding!, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception failure) {
@@ -823,7 +791,7 @@ public sealed class ClaudeDesktopSwitchService {
         if (locateResult.FailureCode == "desktop-not-stopped") {
             try {
                 IClaudeDesktopInstallationLocator.ObservationResult observed = await installationLocator
-                    .ObserveRunningAsync(cancellationToken).ConfigureAwait(false);
+                    .ObserveRunningAsync(cancellationToken);
                 ClaudeDesktopRootBinding.Observation expected = transaction.RootBinding!.Source;
                 ClaudeDesktopRootBinding.Observation? actual = observed.Observation;
                 if (observed.Status != IClaudeDesktopInstallationLocator.LocateStatus.Found
@@ -853,8 +821,7 @@ public sealed class ClaudeDesktopSwitchService {
             return CleanupFailure(transaction, locateResult.FailureCode ?? "installation-mismatch");
         }
 
-        return await RetryCommittedCleanupAsync(transaction, locateResult.Installation, cancellationToken)
-            .ConfigureAwait(false);
+        return await RetryCommittedCleanupAsync(transaction, locateResult.Installation, cancellationToken);
     }
 
     private async Task<SwitchResult> RetryCommittedCleanupAsync(
@@ -879,17 +846,16 @@ public sealed class ClaudeDesktopSwitchService {
         try {
             if (historyService is not null) {
                 await historyService.CommitAsync(installation, transaction.TransactionId,
-                    ClaudeSessionHistoryCleanupIntent.Committed, CancellationToken.None).ConfigureAwait(false);
+                    ClaudeSessionHistoryCleanupIntent.Committed, CancellationToken.None);
             }
 
-            await profileStore.CommitTransactionAsync(installation, transaction.TransactionId, CancellationToken.None)
-                .ConfigureAwait(false);
+            await profileStore.CommitTransactionAsync(installation, transaction.TransactionId, CancellationToken.None);
             committed = await SaveStageAsync(
                 transaction,
                 ClaudeSwitchTransaction.Stage.Committed,
                 null,
                 CancellationToken.None
-            ).ConfigureAwait(false);
+            );
         } catch (Exception failure) {
             StateChanged?.Invoke(this, EventArgs.Empty);
             return CleanupFailure(transaction, failure is SwitchOperationException operation ? operation.FailureCode : failure.GetType().Name);
@@ -922,7 +888,7 @@ public sealed class ClaudeDesktopSwitchService {
             }
 
             IClaudeDesktopInstallationLocator.LocateResult rebound = await installationLocator
-                .ResolveBoundAsync(binding, cancellationToken).ConfigureAwait(false);
+                .ResolveBoundAsync(binding, cancellationToken);
             ClaudeDesktopRootBinding.Observation? actualObservation =
                 rebound.Installation?.Observation ?? rebound.Installation?.Binding?.Source;
             if (rebound.Status != IClaudeDesktopInstallationLocator.LocateStatus.Found
@@ -942,7 +908,7 @@ public sealed class ClaudeDesktopSwitchService {
         IClaudeDesktopProcessController.ProcessStatus status = await ReadProcessStatusAsync(
             installation,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         if (status != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
             throw new SwitchOperationException(failureCode);
         }
@@ -954,7 +920,7 @@ public sealed class ClaudeDesktopSwitchService {
         IClaudeDesktopProcessController.ProcessStatus status = await ReadProcessStatusAsync(
             installation,
             CancellationToken.None
-        ).ConfigureAwait(false);
+        );
         if (status == IClaudeDesktopProcessController.ProcessStatus.Unknown) {
             return false;
         }
@@ -964,13 +930,12 @@ public sealed class ClaudeDesktopSwitchService {
         }
 
         bool closed = await processController
-            .CloseGracefullyAsync(installation, CloseTimeout, CancellationToken.None)
-            .ConfigureAwait(false);
+            .CloseGracefullyAsync(installation, CloseTimeout, CancellationToken.None);
         if (!closed) {
             return false;
         }
 
-        return await ReadProcessStatusAsync(installation, CancellationToken.None).ConfigureAwait(false)
+        return await ReadProcessStatusAsync(installation, CancellationToken.None)
             == IClaudeDesktopProcessController.ProcessStatus.NotRunning;
     }
 
@@ -979,7 +944,7 @@ public sealed class ClaudeDesktopSwitchService {
         CancellationToken cancellationToken
     ) {
         try {
-            return await processController.GetStatusAsync(installation, cancellationToken).ConfigureAwait(false);
+            return await processController.GetStatusAsync(installation, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -1009,8 +974,7 @@ public sealed class ClaudeDesktopSwitchService {
             Status = ClaudeAccountProfile.VerificationStatus.Verified
         };
         IClaudeAccountRepository.SaveResult saveResult = await accountRepository
-            .SaveProfileAsync(updated, snapshot, catalog.Sha256, cancellationToken)
-            .ConfigureAwait(false);
+            .SaveProfileAsync(updated, snapshot, catalog.Sha256, cancellationToken);
         if (!saveResult.Saved) {
             throw new SwitchOperationException(saveResult.Conflict ? "profile_catalog_conflict" : "source_profile_save_failed");
         }
@@ -1028,12 +992,10 @@ public sealed class ClaudeDesktopSwitchService {
         CancellationToken cancellationToken
     ) {
         await using IClaudeDesktopProfileStore.StableSnapshotLease snapshotLease = await profileStore
-            .CaptureStableSnapshotAsync(installation, cancellationToken)
-            .ConfigureAwait(false);
+            .CaptureStableSnapshotAsync(installation, cancellationToken);
         ClaudeAccountProfile.DesktopSnapshot snapshot = snapshotLease.Snapshot;
         ClaudeAccountProfile.DesktopSnapshot? previousSnapshot = await accountRepository
-            .LoadDesktopSnapshotAsync(sourceProfile.ProfileId, cancellationToken)
-            .ConfigureAwait(false);
+            .LoadDesktopSnapshotAsync(sourceProfile.ProfileId, cancellationToken);
         if (previousSnapshot is null
             || !IsProfileSnapshot(sourceProfile, previousSnapshot, installation)
             || !ClaudeDesktopIdentityReader.HasMatchingBinding(previousSnapshot, snapshot)
@@ -1048,7 +1010,7 @@ public sealed class ClaudeDesktopSwitchService {
             throw new SwitchOperationException("source_snapshot_changed_after_identity_read");
         }
 
-        if (!await snapshotLease.ValidateAsync(cancellationToken).ConfigureAwait(false)) {
+        if (!await snapshotLease.ValidateAsync(cancellationToken)) {
             throw new SwitchOperationException("source_snapshot_unstable");
         }
 
@@ -1056,8 +1018,8 @@ public sealed class ClaudeDesktopSwitchService {
             installation,
             cancellationToken,
             "desktop_restarted_before_source_save"
-        ).ConfigureAwait(false);
-        if (!await snapshotLease.ValidateAsync(cancellationToken).ConfigureAwait(false)) {
+        );
+        if (!await snapshotLease.ValidateAsync(cancellationToken)) {
             throw new SwitchOperationException("source_snapshot_unstable_before_save");
         }
 
@@ -1067,7 +1029,7 @@ public sealed class ClaudeDesktopSwitchService {
             snapshot,
             maskedEmail,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
     }
 
     private async Task<SwitchResult> RollBackAfterFailureAsync(
@@ -1083,8 +1045,7 @@ public sealed class ClaudeDesktopSwitchService {
         ClaudeSwitchTransaction journal = transaction;
         try {
             IClaudeAccountRepository.Snapshot catalog = await accountRepository
-                .LoadProfilesAsync(CancellationToken.None)
-                .ConfigureAwait(false);
+                .LoadProfilesAsync(CancellationToken.None);
             ClaudeAccountProfile? sourceProfile = catalog.Profiles.FirstOrDefault(
                 profile => profile.ProfileId == transaction.SourceProfileId
             );
@@ -1116,20 +1077,19 @@ public sealed class ClaudeDesktopSwitchService {
             IClaudeDesktopProcessController.ProcessStatus processStatus = await ReadProcessStatusAsync(
                 installation,
                 CancellationToken.None
-            ).ConfigureAwait(false);
+            );
             if (processStatus == IClaudeDesktopProcessController.ProcessStatus.Unknown) {
                 throw new SwitchOperationException("process_status_unknown");
             }
 
             if (processStatus == IClaudeDesktopProcessController.ProcessStatus.Running) {
                 bool closed = await processController
-                    .CloseGracefullyAsync(installation, CloseTimeout, CancellationToken.None)
-                    .ConfigureAwait(false);
+                    .CloseGracefullyAsync(installation, CloseTimeout, CancellationToken.None);
                 if (!closed) {
                     throw new SwitchOperationException("rollback_close_timeout");
                 }
 
-                if (await ReadProcessStatusAsync(installation, CancellationToken.None).ConfigureAwait(false)
+                if (await ReadProcessStatusAsync(installation, CancellationToken.None)
                     != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
                     throw new SwitchOperationException("rollback_process_still_running");
                 }
@@ -1138,7 +1098,7 @@ public sealed class ClaudeDesktopSwitchService {
             ClaudeSwitchTransaction.Stage recoveryStage = transaction.RecoveryFromStage
                 ?? transaction.CurrentStage;
             IClaudeDesktopInstallationLocator.LocateResult rebound = await installationLocator
-                .ResolveBoundAsync(transaction.RootBinding!, CancellationToken.None).ConfigureAwait(false);
+                .ResolveBoundAsync(transaction.RootBinding!, CancellationToken.None);
             if (rebound.Status != IClaudeDesktopInstallationLocator.LocateStatus.Found || rebound.Installation is null
                 || !BindingsEqual(rebound.Installation.Binding, transaction.RootBinding)) {
                 throw new SwitchOperationException("rollback_binding_revalidation_failed");
@@ -1156,13 +1116,13 @@ public sealed class ClaudeDesktopSwitchService {
                     transaction.TransactionId,
                     ClaudeSessionHistoryCleanupIntent.Preparation,
                     CancellationToken.None
-                ).ConfigureAwait(false);
+                );
             } else if (!restoreVerified && historyService is not null && HasHistoryApplyStarted(recoveryStage)) {
                 if (targetProfile is null) {
                     throw new SwitchOperationException("target_profile_missing");
                 }
 
-                if (!await EnsureRollbackWriteSafeAsync(installation).ConfigureAwait(false)) {
+                if (!await EnsureRollbackWriteSafeAsync(installation)) {
                     throw new SwitchOperationException("rollback_process_not_stopped_before_history_restore");
                 }
 
@@ -1171,20 +1131,19 @@ public sealed class ClaudeDesktopSwitchService {
                     targetProfile,
                     transaction.TransactionId,
                     CancellationToken.None
-                ).ConfigureAwait(false);
+                );
             }
 
             if (!restoreVerified && HasAuthApplyStarted(recoveryStage)) {
                 ClaudeAccountProfile.DesktopSnapshot? sourceSnapshot = await accountRepository
-                    .LoadDesktopSnapshotAsync(sourceProfile.ProfileId, CancellationToken.None)
-                    .ConfigureAwait(false);
+                    .LoadDesktopSnapshotAsync(sourceProfile.ProfileId, CancellationToken.None);
                 if (sourceSnapshot is null
                     || !IsProfileSnapshot(sourceProfile, sourceSnapshot, installation)
                     || !HasCompleteCookieSidecarSnapshot(sourceSnapshot)) {
                     throw new SwitchOperationException("source_snapshot_invalid");
                 }
 
-                if (!await EnsureRollbackWriteSafeAsync(installation).ConfigureAwait(false)) {
+                if (!await EnsureRollbackWriteSafeAsync(installation)) {
                     throw new SwitchOperationException("rollback_process_not_stopped_before_auth_restore");
                 }
 
@@ -1195,8 +1154,7 @@ public sealed class ClaudeDesktopSwitchService {
                 // TargetAuthApplyStarted 時套用可能只完成一半（config 與 Cookie 不一致），僅憑身分不能證明 live 狀態完整，仍走整批覆蓋路徑。
                 bool cookiesOnly = false;
                 if (recoveryStage >= ClaudeSwitchTransaction.Stage.TargetAuthApplied) {
-                    LiveIdentity liveIdentity = await ReadLiveIdentityAsync(installation, catalog.Profiles, sourceProfile)
-                        .ConfigureAwait(false);
+                    LiveIdentity liveIdentity = await ReadLiveIdentityAsync(installation, catalog.Profiles, sourceProfile);
                     // 無法驗證身分時，已選定只還原 Cookie 的重試維持該範圍：config 先前已確認為來源帳號，不可當成外部改寫覆蓋；
                     // 尚未選定時身分無法證明 live 狀態，沿用整批覆蓋。
                     cookiesOnly = liveIdentity == LiveIdentity.Source
@@ -1206,7 +1164,7 @@ public sealed class ClaudeDesktopSwitchService {
                 if (cookiesOnly != journal.AuthRestoreCookiesOnly) {
                     // 還原範圍先寫入 journal 再動手：中斷後重試才知道已選定只還原 Cookie，改為整批還原時同樣先清除。
                     journal = journal with { AuthRestoreCookiesOnly = cookiesOnly, UpdatedAtUtc = clock.UtcNow };
-                    await accountRepository.SaveSwitchTransactionAsync(journal, CancellationToken.None).ConfigureAwait(false);
+                    await accountRepository.SaveSwitchTransactionAsync(journal, CancellationToken.None);
                 }
 
                 if (cookiesOnly) {
@@ -1214,7 +1172,7 @@ public sealed class ClaudeDesktopSwitchService {
                         installation,
                         transaction.TransactionId,
                         CancellationToken.None
-                    ).ConfigureAwait(false);
+                    );
                 } else {
                     // 目標 auth 已套用或可能已套用，Desktop 或使用者可能已改寫 live 檔，備份是切換開始時的來源 auth，直接覆蓋回去。
                     await profileStore.RestoreTransactionAsync(
@@ -1222,14 +1180,13 @@ public sealed class ClaudeDesktopSwitchService {
                         transaction.TransactionId,
                         replaceExternalLiveChanges: true,
                         CancellationToken.None
-                    ).ConfigureAwait(false);
+                    );
                 }
             }
 
-            await processController.LaunchAsync(installation, CancellationToken.None).ConfigureAwait(false);
+            await processController.LaunchAsync(installation, CancellationToken.None);
             ClaudeDesktopIdentityReader.Result restoredIdentity = await identityReader
-                .ReadAsync(installation, catalog.Profiles, CancellationToken.None)
-                .ConfigureAwait(false);
+                .ReadAsync(installation, catalog.Profiles, CancellationToken.None);
             if (!MatchesProfile(restoredIdentity, sourceProfile)) {
                 throw new SwitchOperationException("source_restore_unverified");
             }
@@ -1238,7 +1195,7 @@ public sealed class ClaudeDesktopSwitchService {
                 // 清理會刪除 history 與 auth 的交易目錄。先保存復原已驗證，清理後才中斷時，重試能憑此判定不必再還原，
                 // 而不是把「交易目錄不存在」當成成功。
                 ClaudeSwitchTransaction verified = journal with { RestoreVerified = true, UpdatedAtUtc = clock.UtcNow };
-                await accountRepository.SaveSwitchTransactionAsync(verified, CancellationToken.None).ConfigureAwait(false);
+                await accountRepository.SaveSwitchTransactionAsync(verified, CancellationToken.None);
                 journal = verified;
             }
 
@@ -1248,12 +1205,11 @@ public sealed class ClaudeDesktopSwitchService {
                     transaction.TransactionId,
                     ClaudeSessionHistoryCleanupIntent.RestoreVerified,
                     CancellationToken.None
-                ).ConfigureAwait(false);
+                );
             }
 
             if (recoveryStage >= ClaudeSwitchTransaction.Stage.SourceCaptured) {
-                await profileStore.CommitTransactionAsync(installation, transaction.TransactionId, CancellationToken.None)
-                    .ConfigureAwait(false);
+                await profileStore.CommitTransactionAsync(installation, transaction.TransactionId, CancellationToken.None);
             }
 
             ClaudeSwitchTransaction rolledBack = await SaveStageAsync(
@@ -1261,13 +1217,12 @@ public sealed class ClaudeDesktopSwitchService {
                 ClaudeSwitchTransaction.Stage.RolledBack,
                 failureCode,
                 CancellationToken.None
-            ).ConfigureAwait(false);
+            );
             StateChanged?.Invoke(this, EventArgs.Empty);
             return new(SwitchOutcome.FailedRolledBack, rolledBack,
                 "Claude 帳號切換失敗，原來源帳號已還原並重新驗證。");
         } catch (Exception exception) {
-            return await RecordRecoveryRequiredAsync(journal, GetRollbackFailureCode(exception), failureCode)
-                .ConfigureAwait(false);
+            return await RecordRecoveryRequiredAsync(journal, GetRollbackFailureCode(exception), failureCode);
         }
     }
 
@@ -1278,8 +1233,7 @@ public sealed class ClaudeDesktopSwitchService {
     ) {
         try {
             ClaudeDesktopIdentityReader.Result identity = await identityReader
-                .ReadAsync(installation, profiles, CancellationToken.None)
-                .ConfigureAwait(false);
+                .ReadAsync(installation, profiles, CancellationToken.None);
             if (identity.Status != ClaudeAccountService.IdentityStatus.Verified) {
                 return LiveIdentity.Unverified;
             }
@@ -1341,8 +1295,7 @@ public sealed class ClaudeDesktopSwitchService {
             SwitchFailureCode = switchFailureCode
         };
         try {
-            await accountRepository.SaveSwitchTransactionAsync(pending, CancellationToken.None)
-                .ConfigureAwait(false);
+            await accountRepository.SaveSwitchTransactionAsync(pending, CancellationToken.None);
         } catch (Exception) {
             pending = transaction with {
                 CurrentStage = ClaudeSwitchTransaction.Stage.RecoveryRequired,
@@ -1387,7 +1340,7 @@ public sealed class ClaudeDesktopSwitchService {
                 ? transaction.RecoveryFromStage ?? transaction.CurrentStage
                 : transaction.RecoveryFromStage
         };
-        await accountRepository.SaveSwitchTransactionAsync(updated, cancellationToken).ConfigureAwait(false);
+        await accountRepository.SaveSwitchTransactionAsync(updated, cancellationToken);
         return updated;
     }
 
@@ -1418,15 +1371,13 @@ public sealed class ClaudeDesktopSwitchService {
         bool allowRunningObservation,
         CancellationToken cancellationToken
     ) {
-        ClaudeAccountProfile.DesktopSnapshot? snapshot = await accountRepository.LoadDesktopSnapshotAsync(profileId, cancellationToken)
-            .ConfigureAwait(false);
+        ClaudeAccountProfile.DesktopSnapshot? snapshot = await accountRepository.LoadDesktopSnapshotAsync(profileId, cancellationToken);
         if (snapshot?.ProvenanceSchemaVersion != 1 || snapshot.RootBinding is not ClaudeDesktopRootBinding binding) {
             return new(IClaudeDesktopInstallationLocator.LocateStatus.Unknown, null, "profile-source-unknown");
         }
 
         if (allowRunningObservation) {
-            IClaudeDesktopInstallationLocator.ObservationResult observed = await installationLocator.ObserveRunningAsync(cancellationToken)
-                .ConfigureAwait(false);
+            IClaudeDesktopInstallationLocator.ObservationResult observed = await installationLocator.ObserveRunningAsync(cancellationToken);
             if (observed.Status == IClaudeDesktopInstallationLocator.LocateStatus.Found
                 && observed.Observation is ClaudeDesktopRootBinding.Observation source) {
                 ClaudeDesktopRootBinding.Observation comparable = source with {
@@ -1448,7 +1399,7 @@ public sealed class ClaudeDesktopSwitchService {
             }
         }
 
-        return await installationLocator.ResolveBoundAsync(binding, cancellationToken).ConfigureAwait(false);
+        return await installationLocator.ResolveBoundAsync(binding, cancellationToken);
     }
 
     private static bool HasTrustedProvenance(ClaudeSwitchTransaction transaction) {
