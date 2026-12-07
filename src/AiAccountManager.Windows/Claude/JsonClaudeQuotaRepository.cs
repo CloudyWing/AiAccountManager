@@ -30,8 +30,7 @@ public sealed class JsonClaudeQuotaRepository : IClaudeQuotaRepository {
     ) {
         ValidateProfileId(profileId);
         string relativePath = GetRelativePath(profileId);
-        AtomicJsonFileStore.ReadResult file = await fileStore.ReadAsync(relativePath, cancellationToken)
-            .ConfigureAwait(false);
+        AtomicJsonFileStore.ReadResult file = await fileStore.ReadAsync(relativePath, cancellationToken);
         if (!file.Exists) {
             return null;
         }
@@ -75,7 +74,7 @@ public sealed class JsonClaudeQuotaRepository : IClaudeQuotaRepository {
             content,
             IsValidDocument,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         if (!write.Saved) {
             return new IClaudeQuotaRepository.SaveResult(false, null, true);
         }

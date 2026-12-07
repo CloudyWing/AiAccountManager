@@ -42,14 +42,14 @@ public sealed class CodexAppServerSessionFactory : ICodexAppServerSessionFactory
         string configPath = Path.Combine(homePath, "config.toml");
         if (!File.Exists(configPath)
             || !string.Equals(
-                await File.ReadAllTextAsync(configPath, cancellationToken).ConfigureAwait(false),
+                await File.ReadAllTextAsync(configPath, cancellationToken),
                 "cli_auth_credentials_store = \"keyring\"\n",
                 StringComparison.Ordinal
             )) {
             throw new InvalidDataException("The isolated Codex profile keyring configuration is missing or changed.");
         }
 
-        if (await profileStorage.RemoveUnexpectedAuthFileAsync(accountId, cancellationToken).ConfigureAwait(false)) {
+        if (await profileStorage.RemoveUnexpectedAuthFileAsync(accountId, cancellationToken)) {
             throw new InvalidDataException("An isolated Codex profile contains auth.json; the plaintext file was removed.");
         }
 

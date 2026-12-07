@@ -26,13 +26,13 @@ public sealed class AtomicJsonFileStore {
     /// <returns>檔案存在狀態、內容與雜湊值。</returns>
     public async Task<ReadResult> ReadAsync(string relativePath, CancellationToken cancellationToken) {
         string path = ResolvePath(relativePath);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         try {
             if (!File.Exists(path)) {
                 return new ReadResult(false, [], "");
             }
 
-            byte[] content = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+            byte[] content = await File.ReadAllBytesAsync(path, cancellationToken);
             return new ReadResult(true, content, Hash(content));
         } finally {
             gate.Release();
@@ -65,7 +65,7 @@ public sealed class AtomicJsonFileStore {
             throw new InvalidOperationException("資料檔案路徑沒有父目錄。");
         }
 
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         string temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         bool temporaryCreated = false;
         try {
@@ -78,7 +78,7 @@ public sealed class AtomicJsonFileStore {
             } else if (!exists) {
                 return new WriteResult(false, "", true);
             } else {
-                byte[] currentContent = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+                byte[] currentContent = await File.ReadAllBytesAsync(path, cancellationToken);
                 if (!string.Equals(Hash(currentContent), expectedSha256, StringComparison.OrdinalIgnoreCase)) {
                     return new WriteResult(false, "", true);
                 }
@@ -97,8 +97,8 @@ public sealed class AtomicJsonFileStore {
                 FileOptions.Asynchronous | FileOptions.WriteThrough
             )) {
                 temporaryCreated = true;
-                await stream.WriteAsync(content, cancellationToken).ConfigureAwait(false);
-                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                await stream.WriteAsync(content, cancellationToken);
+                await stream.FlushAsync(cancellationToken);
                 stream.Flush(flushToDisk: true);
             }
 

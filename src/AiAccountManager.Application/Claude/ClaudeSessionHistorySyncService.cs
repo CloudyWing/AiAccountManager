@@ -40,8 +40,7 @@ public sealed class ClaudeSessionHistorySyncService {
                 sourceProfile.AccountUuid,
                 sourceProfile.OrganizationUuid,
                 cancellationToken
-            )
-            .ConfigureAwait(false);
+            );
         if (source.Status != IClaudeSessionHistoryStore.ValidationStatus.Valid) {
             return new(false, source.SessionCount, null, source.Status, source.FailureCode);
         }
@@ -52,8 +51,7 @@ public sealed class ClaudeSessionHistorySyncService {
                 targetProfile.AccountUuid,
                 targetProfile.OrganizationUuid,
                 cancellationToken
-            )
-            .ConfigureAwait(false);
+            );
         if (target.Status is not IClaudeSessionHistoryStore.ValidationStatus.Valid
             and not IClaudeSessionHistoryStore.ValidationStatus.MissingDirectory) {
             return new(false, source.SessionCount, target.SessionCount, target.Status, target.FailureCode);
@@ -98,8 +96,7 @@ public sealed class ClaudeSessionHistorySyncService {
                 targetProfile.OrganizationUuid,
                 transactionId,
                 cancellationToken
-            )
-            .ConfigureAwait(false);
+            );
         return new(result.Status, result.SourceSessionCount, result.TargetSessionCount, result.FailureCode);
     }
 

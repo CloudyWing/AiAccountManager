@@ -54,14 +54,12 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     /// <param name="cancellationToken">取消讀取作業的權杖。</param>
     /// <returns>切換狀態。</returns>
     public async Task<SwitchState> GetStateAsync(CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await operationGate.WaitAsync(cancellationToken);
         try {
-            IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(cancellationToken)
-                .ConfigureAwait(false);
-            IReadOnlySet<Guid> snapshotAccounts = await snapshotRepository.ListAsync(cancellationToken)
-                .ConfigureAwait(false);
+            IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(cancellationToken);
+            IReadOnlySet<Guid> snapshotAccounts = await snapshotRepository.ListAsync(cancellationToken);
             HashSet<Guid> catalogAccounts = catalog.Accounts.Select(account => account.AccountId).ToHashSet();
-            JournalReference? journal = await LoadJournalSummaryAsync(cancellationToken).ConfigureAwait(false);
+            JournalReference? journal = await LoadJournalSummaryAsync(cancellationToken);
             HashSet<Guid> retained = [];
             foreach (Guid accountId in snapshotAccounts) {
                 bool referencedByJournal = journal is not null
@@ -69,7 +67,7 @@ public sealed class CodexDesktopSwitchService : IDisposable {
                 if (catalogAccounts.Contains(accountId)) {
                     retained.Add(accountId);
                 } else if (!referencedByJournal) {
-                    await snapshotRepository.DeleteAsync(accountId, cancellationToken).ConfigureAwait(false);
+                    await snapshotRepository.DeleteAsync(accountId, cancellationToken);
                 }
             }
 
@@ -85,17 +83,15 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     /// <param name="cancellationToken">取消作業的權杖。</param>
     /// <returns>保存結果。</returns>
     public async Task<OperationResult> CaptureCurrentAsync(CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await operationGate.WaitAsync(cancellationToken);
         try {
-            if (await snapshotRepository.LoadJournalAsync(cancellationToken).ConfigureAwait(false) is { } journal) {
+            if (await snapshotRepository.LoadJournalAsync(cancellationToken) is { } journal) {
                 ClearJournal(journal);
                 return Failed(Outcome.RecoveryRequired, "有尚未完成的 Codex Desktop 切換，請先還原 Desktop 登入。");
             }
 
-            IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(cancellationToken)
-                .ConfigureAwait(false);
-            ICodexDesktopAuthStore.ReadResult current = await authStore.ReadAsync(cancellationToken)
-                .ConfigureAwait(false);
+            IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(cancellationToken);
+            ICodexDesktopAuthStore.ReadResult current = await authStore.ReadAsync(cancellationToken);
             try {
                 if (current.Status != CodexLocalAuthReadStatus.Success || current.Content is null || current.Identity is null) {
                     return Failed(Outcome.CurrentLoginUnavailable, ReadFailureMessage(current.Status));
@@ -109,8 +105,7 @@ public sealed class CodexDesktopSwitchService : IDisposable {
                     );
                 }
 
-                await snapshotRepository.SaveAsync(account.AccountId, current.Content, cancellationToken)
-                    .ConfigureAwait(false);
+                await snapshotRepository.SaveAsync(account.AccountId, current.Content, cancellationToken);
                 StateChanged?.Invoke(this, EventArgs.Empty);
                 return new(Outcome.Succeeded, account.AccountId, $"已保存 {DisplayName(account)} 的 Codex Desktop 登入。");
             } finally {
@@ -129,9 +124,9 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     /// <param name="cancellationToken">取消尚未寫入前作業的權杖。</param>
     /// <returns>切換結果。</returns>
     public async Task<OperationResult> SwitchAsync(Guid targetAccountId, CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await operationGate.WaitAsync(cancellationToken);
         try {
-            return await SwitchCoreAsync(targetAccountId, cancellationToken).ConfigureAwait(false);
+            return await SwitchCoreAsync(targetAccountId, cancellationToken);
         } finally {
             operationGate.Release();
             StateChanged?.Invoke(this, EventArgs.Empty);
@@ -144,18 +139,16 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     /// <param name="cancellationToken">取消作業的權杖。</param>
     /// <returns>還原結果。</returns>
     public async Task<OperationResult> RecoverAsync(CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await operationGate.WaitAsync(cancellationToken);
         try {
             ICodexDesktopSnapshotRepository.SwitchJournal? journal = await snapshotRepository
-                .LoadJournalAsync(cancellationToken)
-                .ConfigureAwait(false);
+                .LoadJournalAsync(cancellationToken);
             if (journal is null) {
                 return new(Outcome.Succeeded, null, "沒有需要還原的 Codex Desktop 切換。");
             }
 
             try {
-                CodexDesktopProcessStatus status = await processController.GetStatusAsync(cancellationToken)
-                    .ConfigureAwait(false);
+                CodexDesktopProcessStatus status = await processController.GetStatusAsync(cancellationToken);
                 if (status != CodexDesktopProcessStatus.NotRunning) {
                     return Failed(
                         Outcome.DesktopNotClosed,
@@ -163,8 +156,8 @@ public sealed class CodexDesktopSwitchService : IDisposable {
                     );
                 }
 
-                await authStore.ReplaceAsync(journal.OriginalAuthContent, CancellationToken.None).ConfigureAwait(false);
-                await snapshotRepository.DeleteJournalAsync(CancellationToken.None).ConfigureAwait(false);
+                await authStore.ReplaceAsync(journal.OriginalAuthContent, CancellationToken.None);
+                await snapshotRepository.DeleteJournalAsync(CancellationToken.None);
                 return new(Outcome.Succeeded, journal.SourceAccountId, "已還原切換前的 Codex Desktop 登入。");
             } finally {
                 ClearJournal(journal);
@@ -181,9 +174,9 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     /// <param name="accountId">Codex 帳號識別碼。</param>
     /// <param name="cancellationToken">取消作業的權杖。</param>
     public async Task ForgetAsync(Guid accountId, CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await operationGate.WaitAsync(cancellationToken);
         try {
-            await snapshotRepository.DeleteAsync(accountId, cancellationToken).ConfigureAwait(false);
+            await snapshotRepository.DeleteAsync(accountId, cancellationToken);
         } finally {
             operationGate.Release();
         }
@@ -197,19 +190,18 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     }
 
     private async Task<OperationResult> SwitchCoreAsync(Guid targetAccountId, CancellationToken cancellationToken) {
-        if (await snapshotRepository.LoadJournalAsync(cancellationToken).ConfigureAwait(false) is { } pending) {
+        if (await snapshotRepository.LoadJournalAsync(cancellationToken) is { } pending) {
             ClearJournal(pending);
             return Failed(Outcome.RecoveryRequired, "有尚未完成的 Codex Desktop 切換，請先還原 Desktop 登入。");
         }
 
-        IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(cancellationToken)
-            .ConfigureAwait(false);
+        IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(cancellationToken);
         CodexAccountProfile? target = catalog.Accounts.FirstOrDefault(account => account.AccountId == targetAccountId);
         if (target is null) {
             return Failed(Outcome.TargetUnavailable, "找不到要切換的 Codex 帳號，請重新載入。");
         }
 
-        byte[]? targetContent = await snapshotRepository.LoadAsync(targetAccountId, cancellationToken).ConfigureAwait(false);
+        byte[]? targetContent = await snapshotRepository.LoadAsync(targetAccountId, cancellationToken);
         byte[]? originalContent = null;
         try {
             if (targetContent is null) {
@@ -220,7 +212,7 @@ public sealed class CodexDesktopSwitchService : IDisposable {
                 return Failed(Outcome.TargetUnavailable, $"{DisplayName(target)} 的 Desktop 登入資料與帳號身分不符，請重新保存。");
             }
 
-            ICodexDesktopAuthStore.ReadResult before = await authStore.ReadAsync(cancellationToken).ConfigureAwait(false);
+            ICodexDesktopAuthStore.ReadResult before = await authStore.ReadAsync(cancellationToken);
             CodexAccountProfile? source;
             try {
                 if (before.Status != CodexLocalAuthReadStatus.Success || before.Identity is null) {
@@ -244,8 +236,7 @@ public sealed class CodexDesktopSwitchService : IDisposable {
                 return new(Outcome.Succeeded, target.AccountId, $"Codex Desktop 已在使用 {DisplayName(target)}。");
             }
 
-            CodexDesktopProcessStatus status = await processController.GetStatusAsync(cancellationToken)
-                .ConfigureAwait(false);
+            CodexDesktopProcessStatus status = await processController.GetStatusAsync(cancellationToken);
             if (status == CodexDesktopProcessStatus.Unknown) {
                 return Failed(Outcome.DesktopNotClosed, "無法確認 Codex Desktop 的程序狀態，未進行切換。");
             }
@@ -254,8 +245,7 @@ public sealed class CodexDesktopSwitchService : IDisposable {
             string? appUserModelId = null;
             if (relaunch) {
                 ICodexDesktopProcessController.CloseResult close = await processController
-                    .CloseGracefullyAsync(CloseTimeout, cancellationToken)
-                    .ConfigureAwait(false);
+                    .CloseGracefullyAsync(CloseTimeout, cancellationToken);
                 appUserModelId = close.AppUserModelId;
                 if (!close.Closed) {
                     return Failed(
@@ -265,11 +255,11 @@ public sealed class CodexDesktopSwitchService : IDisposable {
                 }
             }
 
-            if (!await IsStoppedAsync(cancellationToken).ConfigureAwait(false)) {
+            if (!await IsStoppedAsync(cancellationToken)) {
                 return Failed(Outcome.DesktopNotClosed, "Codex Desktop 在關閉後又重新啟動，未進行切換。");
             }
 
-            ICodexDesktopAuthStore.ReadResult closed = await authStore.ReadAsync(cancellationToken).ConfigureAwait(false);
+            ICodexDesktopAuthStore.ReadResult closed = await authStore.ReadAsync(cancellationToken);
             try {
                 if (closed.Status != CodexLocalAuthReadStatus.Success || closed.Content is null || closed.Identity is null
                     || !IdentityMatches(closed.Identity, source)) {
@@ -282,7 +272,7 @@ public sealed class CodexDesktopSwitchService : IDisposable {
                 closed.Identity?.Clear();
             }
 
-            await snapshotRepository.SaveAsync(source.AccountId, originalContent, cancellationToken).ConfigureAwait(false);
+            await snapshotRepository.SaveAsync(source.AccountId, originalContent, cancellationToken);
             ICodexDesktopSnapshotRepository.SwitchJournal journal = new(
                 Guid.NewGuid(),
                 source.AccountId,
@@ -293,24 +283,24 @@ public sealed class CodexDesktopSwitchService : IDisposable {
                 clock.UtcNow
             );
             try {
-                await snapshotRepository.SaveJournalAsync(journal, cancellationToken).ConfigureAwait(false);
+                await snapshotRepository.SaveJournalAsync(journal, cancellationToken);
             } finally {
                 ClearJournal(journal);
             }
 
-            string? failure = await ApplyTargetAsync(target, targetContent).ConfigureAwait(false);
+            string? failure = await ApplyTargetAsync(target, targetContent);
             if (failure is not null) {
-                (bool restored, string rollbackMessage) = await RollBackAsync(originalContent).ConfigureAwait(false);
+                (bool restored, string rollbackMessage) = await RollBackAsync(originalContent);
                 if (restored) {
-                    await RelaunchAsync(relaunch, appUserModelId).ConfigureAwait(false);
+                    await RelaunchAsync(relaunch, appUserModelId);
                 }
 
                 return Failed(restored ? Outcome.RolledBack : Outcome.RecoveryRequired, $"{failure}{rollbackMessage}");
             }
 
-            await snapshotRepository.DeleteJournalAsync(CancellationToken.None).ConfigureAwait(false);
+            await snapshotRepository.DeleteJournalAsync(CancellationToken.None);
             string message = $"Codex Desktop 已切換為 {DisplayName(target)}。";
-            if (relaunch && !await RelaunchAsync(relaunch, appUserModelId).ConfigureAwait(false)) {
+            if (relaunch && !await RelaunchAsync(relaunch, appUserModelId)) {
                 message += "無法自動重新開啟 Codex Desktop，請手動開啟。";
             }
 
@@ -323,17 +313,17 @@ public sealed class CodexDesktopSwitchService : IDisposable {
 
     private async Task<string?> ApplyTargetAsync(CodexAccountProfile target, byte[] targetContent) {
         // 已寫入交易紀錄後不再接受取消，避免停在 `auth.json` 與紀錄不一致的狀態。
-        if (!await IsStoppedAsync(CancellationToken.None).ConfigureAwait(false)) {
+        if (!await IsStoppedAsync(CancellationToken.None)) {
             return "Codex Desktop 在切換期間重新啟動，已停止切換。";
         }
 
         try {
-            await authStore.ReplaceAsync(targetContent, CancellationToken.None).ConfigureAwait(false);
+            await authStore.ReplaceAsync(targetContent, CancellationToken.None);
         } catch (Exception failure) when (failure is not OperationCanceledException) {
             return "無法寫入 Codex Desktop 登入檔。";
         }
 
-        ICodexDesktopAuthStore.ReadResult written = await authStore.ReadAsync(CancellationToken.None).ConfigureAwait(false);
+        ICodexDesktopAuthStore.ReadResult written = await authStore.ReadAsync(CancellationToken.None);
         try {
             if (written.Status != CodexLocalAuthReadStatus.Success || written.Identity is null
                 || !IdentityMatches(written.Identity, target)) {
@@ -344,7 +334,7 @@ public sealed class CodexDesktopSwitchService : IDisposable {
             written.Identity?.Clear();
         }
 
-        if (!await IsStoppedAsync(CancellationToken.None).ConfigureAwait(false)) {
+        if (!await IsStoppedAsync(CancellationToken.None)) {
             return "Codex Desktop 在切換期間重新啟動，已停止切換。";
         }
 
@@ -352,13 +342,13 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     }
 
     private async Task<(bool Restored, string Message)> RollBackAsync(byte[] originalContent) {
-        if (!await IsStoppedAsync(CancellationToken.None).ConfigureAwait(false)) {
+        if (!await IsStoppedAsync(CancellationToken.None)) {
             return (false, "Codex Desktop 正在執行，無法自動還原；請完全結束 Codex Desktop 後使用「還原 Desktop 登入」。");
         }
 
         try {
-            await authStore.ReplaceAsync(originalContent, CancellationToken.None).ConfigureAwait(false);
-            await snapshotRepository.DeleteJournalAsync(CancellationToken.None).ConfigureAwait(false);
+            await authStore.ReplaceAsync(originalContent, CancellationToken.None);
+            await snapshotRepository.DeleteJournalAsync(CancellationToken.None);
             return (true, "已還原切換前的登入。");
         } catch (Exception failure) when (failure is not OperationCanceledException) {
             return (false, "自動還原失敗，請使用「還原 Desktop 登入」重試。");
@@ -375,7 +365,7 @@ public sealed class CodexDesktopSwitchService : IDisposable {
         }
 
         try {
-            await processController.LaunchAsync(appUserModelId, CancellationToken.None).ConfigureAwait(false);
+            await processController.LaunchAsync(appUserModelId, CancellationToken.None);
             return true;
         } catch (Exception failure) when (failure is not OperationCanceledException) {
             return false;
@@ -383,14 +373,13 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     }
 
     private async Task<bool> IsStoppedAsync(CancellationToken cancellationToken) {
-        return await processController.GetStatusAsync(cancellationToken).ConfigureAwait(false)
+        return await processController.GetStatusAsync(cancellationToken)
             == CodexDesktopProcessStatus.NotRunning;
     }
 
     private async Task<JournalReference?> LoadJournalSummaryAsync(CancellationToken cancellationToken) {
         ICodexDesktopSnapshotRepository.SwitchJournal? journal = await snapshotRepository
-            .LoadJournalAsync(cancellationToken)
-            .ConfigureAwait(false);
+            .LoadJournalAsync(cancellationToken);
         if (journal is null) {
             return null;
         }

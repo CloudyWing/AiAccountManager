@@ -34,7 +34,7 @@ public sealed class WindowsClaudeOAuthClient : IClaudeOAuthClient {
                 ClaudeOAuthEndpoint.Profile,
                 bearerToken,
                 cancellationToken
-            ).ConfigureAwait(false);
+            );
             try {
                 TimeSpan? retryAfter = response.StatusCode == 429 ? ParseRetryAfter(response.RetryAfter) : null;
                 if (response.StatusCode != 200) {
@@ -77,7 +77,7 @@ public sealed class WindowsClaudeOAuthClient : IClaudeOAuthClient {
                 ClaudeOAuthEndpoint.Usage,
                 bearerToken,
                 cancellationToken
-            ).ConfigureAwait(false);
+            );
             try {
                 TimeSpan? retryAfter = response.StatusCode == 429 ? ParseRetryAfter(response.RetryAfter) : null;
                 if (response.StatusCode != 200) {

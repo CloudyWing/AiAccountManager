@@ -472,8 +472,7 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
             ClaudeWindowsPathSafety.WriteFileAtomically(GetApplyStartedPath(transactionPath), "started"u8.ToArray());
         }
 
-        await CreateFileTransaction(installation, transactionId, transactionPath).ApplyAsync(cancellationToken)
-            .ConfigureAwait(false);
+        await CreateFileTransaction(installation, transactionId, transactionPath).ApplyAsync(cancellationToken);
     }
 
     private async Task RestoreTargetAsync(
@@ -504,7 +503,7 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         WindowsClaudeHistoryCleanupFileSystem.DurableFileTransaction fileTransaction =
             CreateFileTransaction(installation, transactionId, transactionPath);
         // 目標帳號的 history 不要求逐位元組回到切換前內容；Desktop 以目標帳號執行期間改寫的 session 檔直接覆蓋回原始內容。
-        await fileTransaction.RestoreAsync(cancellationToken, replaceExternalLiveChanges: true).ConfigureAwait(false);
+        await fileTransaction.RestoreAsync(cancellationToken, replaceExternalLiveChanges: true);
         string targetPath = GetIndexPath(root, targetAccount, targetOrganization);
         WindowsClaudeHistoryCleanupFileSystem.FileIdentity? targetDirectoryIdentity = fileTransaction.GetParentIdentity(targetPath);
         await RestoreTargetDirectoriesAsync(
@@ -515,8 +514,7 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
             manifest,
             targetDirectoryIdentity,
             cancellationToken
-        )
-            .ConfigureAwait(false);
+        );
         if (!IsTargetRestored(targetPath, manifest)) {
             throw new IOException("Claude history rollback did not restore the original inventory.");
         }
@@ -552,7 +550,7 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
     ) {
         IClaudeDesktopProcessController.ProcessStatus status;
         try {
-            status = await processController.GetStatusAsync(installation, cancellationToken).ConfigureAwait(false);
+            status = await processController.GetStatusAsync(installation, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception failure) {
@@ -584,7 +582,7 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
             }
 
             ClaudeWindowsPathSafety.EnsureNoReparsePoints(root, targetAccountDirectoryPath);
-            await EnsureDesktopNotRunningAsync(installation, cancellationToken).ConfigureAwait(false);
+            await EnsureDesktopNotRunningAsync(installation, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             Directory.CreateDirectory(targetAccountDirectoryPath);
         }
@@ -595,7 +593,7 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
             }
 
             ClaudeWindowsPathSafety.EnsureNoReparsePoints(root, targetOrganizationDirectoryPath);
-            await EnsureDesktopNotRunningAsync(installation, cancellationToken).ConfigureAwait(false);
+            await EnsureDesktopNotRunningAsync(installation, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             Directory.CreateDirectory(targetOrganizationDirectoryPath);
         }
@@ -2286,7 +2284,7 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
                 throw new IOException("Claude target directory changed before rollback removed it.");
             }
 
-            await EnsureDesktopNotRunningAsync(installation, cancellationToken).ConfigureAwait(false);
+            await EnsureDesktopNotRunningAsync(installation, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             ClaudeWindowsPathSafety.EnsureNoReparsePoints(root, targetPath);
             if (WindowsClaudeHistoryCleanupFileSystem.CaptureEntryIdentity(root, targetPath, expectDirectory: true)
@@ -2301,7 +2299,7 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         if (!manifest.OrganizationDirectoryExisted && Directory.Exists(organizationDirectoryPath)) {
             ClaudeWindowsPathSafety.EnsureNoReparsePoints(root, organizationDirectoryPath);
             if (!Directory.EnumerateFileSystemEntries(organizationDirectoryPath).Any()) {
-                await EnsureDesktopNotRunningAsync(installation, cancellationToken).ConfigureAwait(false);
+                await EnsureDesktopNotRunningAsync(installation, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (Directory.EnumerateFileSystemEntries(organizationDirectoryPath).Any()) {
                     throw new IOException("Claude target organization directory changed during rollback.");
@@ -2314,7 +2312,7 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         if (!manifest.AccountDirectoryExisted && Directory.Exists(accountDirectoryPath)) {
             ClaudeWindowsPathSafety.EnsureNoReparsePoints(root, accountDirectoryPath);
             if (!Directory.EnumerateFileSystemEntries(accountDirectoryPath).Any()) {
-                await EnsureDesktopNotRunningAsync(installation, cancellationToken).ConfigureAwait(false);
+                await EnsureDesktopNotRunningAsync(installation, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (Directory.EnumerateFileSystemEntries(accountDirectoryPath).Any()) {
                     throw new IOException("Claude target account directory changed during rollback.");

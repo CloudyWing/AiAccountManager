@@ -187,8 +187,7 @@ public sealed class WindowsClaudeDesktopProcessController : IClaudeDesktopProces
                 return false;
             }
 
-            await Task.Delay(remaining < PollInterval ? remaining : PollInterval, cancellationToken)
-                .ConfigureAwait(false);
+            await Task.Delay(remaining < PollInterval ? remaining : PollInterval, cancellationToken);
         }
     }
 
@@ -321,11 +320,11 @@ public sealed class WindowsClaudeDesktopProcessController : IClaudeDesktopProces
         }
 
         try {
-            await completion.Task.WaitAsync(LaunchTimeout).ConfigureAwait(false);
+            await completion.Task.WaitAsync(LaunchTimeout);
         } catch (TimeoutException) {
             if (completion.Task.IsCompleted) {
                 // 逾時與啟動完成同時發生時，以啟動的實際結果為準，包含 activator 自己拋出的 TimeoutException。
-                await completion.Task.ConfigureAwait(false);
+                await completion.Task;
                 return;
             }
 

@@ -24,14 +24,13 @@ public sealed class ClaudeOperationGate {
     /// <param name="cancellationToken">取消等待或操作的權杖。</param>
     /// <returns>提供作業取消權杖並於釋放時還原 gate 的租約。</returns>
     public async ValueTask<Lease> EnterAsync(CancellationToken cancellationToken) {
-        await operationSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await operationSemaphore.WaitAsync(cancellationToken);
 
         IOperationLease? operationLease = null;
         CancellationTokenSource? linkedCancellation = null;
         try {
             operationLease = await operationCoordinator
-                .EnterProfileOrQuotaOperationAsync(cancellationToken)
-                .ConfigureAwait(false);
+                .EnterProfileOrQuotaOperationAsync(cancellationToken);
             linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 operationLease.CancellationToken
@@ -40,7 +39,7 @@ public sealed class ClaudeOperationGate {
         } catch {
             linkedCancellation?.Dispose();
             if (operationLease is not null) {
-                await operationLease.DisposeAsync().ConfigureAwait(false);
+                await operationLease.DisposeAsync();
             }
 
             operationSemaphore.Release();
@@ -85,7 +84,7 @@ public sealed class ClaudeOperationGate {
 
             try {
                 if (lease is not null) {
-                    await lease.DisposeAsync().ConfigureAwait(false);
+                    await lease.DisposeAsync();
                 }
             } finally {
                 currentOwner?.operationSemaphore.Release();

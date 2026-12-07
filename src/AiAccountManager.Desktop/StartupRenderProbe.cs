@@ -116,8 +116,8 @@ public sealed class StartupRenderProbe {
                 4096,
                 FileOptions.Asynchronous | FileOptions.WriteThrough
             )) {
-                await stream.WriteAsync(json).ConfigureAwait(false);
-                await stream.FlushAsync().ConfigureAwait(false);
+                await stream.WriteAsync(json);
+                await stream.FlushAsync();
                 stream.Flush(flushToDisk: true);
             }
 

@@ -62,7 +62,7 @@ public sealed class ActivationPipeServer : IDisposable {
                         stream = createStream();
                     } catch (Exception) {
                         try {
-                            await Task.Delay(TimeSpan.FromMilliseconds(250), token).ConfigureAwait(false);
+                            await Task.Delay(TimeSpan.FromMilliseconds(250), token);
                         } catch (OperationCanceledException) when (token.IsCancellationRequested) {
                             break;
                         }
@@ -71,13 +71,13 @@ public sealed class ActivationPipeServer : IDisposable {
                 }
                 try {
                     using (stream) {
-                        await stream.WaitForConnectionAsync(token).ConfigureAwait(false);
+                        await stream.WaitForConnectionAsync(token);
                         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                         timeout.CancelAfter(TimeSpan.FromSeconds(2));
                         byte[] bytes = new byte[256];
                         int count = 0;
                         while (count < bytes.Length) {
-                            int read = await stream.ReadAsync(bytes.AsMemory(count, 1), timeout.Token).ConfigureAwait(false);
+                            int read = await stream.ReadAsync(bytes.AsMemory(count, 1), timeout.Token);
                             if (read == 0) {
                                 break;
                             }
@@ -85,8 +85,8 @@ public sealed class ActivationPipeServer : IDisposable {
                                 if (Encoding.UTF8.GetString(bytes, 0, count - 1) == Command) {
                                     onActivate();
                                     byte[] response = Encoding.UTF8.GetBytes($"OK {Environment.ProcessId}\n");
-                                    await stream.WriteAsync(response, timeout.Token).ConfigureAwait(false);
-                                    await stream.FlushAsync(timeout.Token).ConfigureAwait(false);
+                                    await stream.WriteAsync(response, timeout.Token);
+                                    await stream.FlushAsync(timeout.Token);
                                 }
                                 break;
                             }

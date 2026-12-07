@@ -16,10 +16,10 @@ public sealed class VelopackUpdateAdapter : IUpdateAdapter {
     /// <inheritdoc />
     public async Task<UpdateCheckResult> CheckAsync(Uri feedUri, CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(feedUri);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         try {
             UpdateManager currentManager = GetManager(feedUri);
-            UpdateInfo? result = await currentManager.CheckForUpdatesAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            UpdateInfo? result = await currentManager.CheckForUpdatesAsync().WaitAsync(cancellationToken);
             updateInfo = result;
             downloaded = false;
             return result is null
@@ -34,7 +34,7 @@ public sealed class VelopackUpdateAdapter : IUpdateAdapter {
     public async Task DownloadAsync(Uri feedUri, IProgress<int> progress, CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(feedUri);
         ArgumentNullException.ThrowIfNull(progress);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         try {
             UpdateManager currentManager = GetManager(feedUri);
             UpdateInfo currentUpdate = updateInfo
@@ -43,7 +43,7 @@ public sealed class VelopackUpdateAdapter : IUpdateAdapter {
                 currentUpdate,
                 percentage => progress.Report(percentage),
                 cancellationToken
-            ).ConfigureAwait(false);
+            );
             downloaded = true;
         } finally {
             gate.Release();
@@ -54,7 +54,7 @@ public sealed class VelopackUpdateAdapter : IUpdateAdapter {
     public async Task ApplyAndRestartAsync(Uri feedUri, CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(feedUri);
         cancellationToken.ThrowIfCancellationRequested();
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         try {
             UpdateManager currentManager = GetManager(feedUri);
             if (!downloaded || updateInfo is null) {

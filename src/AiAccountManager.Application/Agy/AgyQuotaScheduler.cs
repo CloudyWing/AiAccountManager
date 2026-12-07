@@ -46,7 +46,9 @@ public sealed class AgyQuotaScheduler : IDisposable {
         }
 
         stoppingCancellation = new CancellationTokenSource();
-        loopTask = ExecuteLoopAsync(stoppingCancellation.Token);
+        CancellationToken stoppingToken = stoppingCancellation.Token;
+        // 迴圈需在執行緒集區執行，不依賴呼叫端的內容脈絡；否則從 UI 執行緒啟動時，每次續行都排回 Dispatcher。
+        loopTask = Task.Run(() => ExecuteLoopAsync(stoppingToken));
         return Task.CompletedTask;
     }
 

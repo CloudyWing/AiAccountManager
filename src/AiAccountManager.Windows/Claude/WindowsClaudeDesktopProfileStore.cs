@@ -68,7 +68,7 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
             configPath,
             MaximumConfigBytes,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         byte[]? localStateBytes = null;
         try {
             AuthFields authFields = ReadAuthFields(configBytes);
@@ -78,7 +78,7 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
                     ClaudeWindowsPathSafety.ResolveContainedPath(root, LocalStateFileName),
                     MaximumLocalStateBytes,
                     cancellationToken
-                ).ConfigureAwait(false);
+                );
             }
 
             return new IClaudeDesktopProfileStore.ReadResult(
@@ -138,8 +138,7 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
             foreach (ClaudeDesktopSnapshotFileSystem.SnapshotFile file in lockedFiles) {
                 cancellationToken.ThrowIfCancellationRequested();
                 snapshotFileSystem.Observe(ClaudeDesktopSnapshotFileSystem.Operation.BeforeRead, file.Path);
-                byte[] bytes = await file.ReadBoundedAsync(GetMaximumBytes(root, file.Path), cancellationToken)
-                    .ConfigureAwait(false);
+                byte[] bytes = await file.ReadBoundedAsync(GetMaximumBytes(root, file.Path), cancellationToken);
                 contents.Add(file.Path, bytes);
                 snapshotFileSystem.Observe(ClaudeDesktopSnapshotFileSystem.Operation.AfterRead, file.Path);
             }
@@ -298,12 +297,12 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
         CancellationToken cancellationToken
     ) {
         Guid transactionId = Guid.NewGuid();
-        await PrepareRestoreAsync(installation, snapshot, transactionId, cancellationToken).ConfigureAwait(false);
+        await PrepareRestoreAsync(installation, snapshot, transactionId, cancellationToken);
         try {
-            await ApplyRestoreAsync(installation, transactionId, cancellationToken).ConfigureAwait(false);
+            await ApplyRestoreAsync(installation, transactionId, cancellationToken);
         } catch (Exception applyFailure) {
             try {
-                await RestoreTransactionAsync(installation, transactionId, false, CancellationToken.None).ConfigureAwait(false);
+                await RestoreTransactionAsync(installation, transactionId, false, CancellationToken.None);
             } catch (Exception restoreFailure) {
                 throw new AggregateException("Claude profile transaction requires recovery.", applyFailure, restoreFailure);
             }
@@ -311,7 +310,7 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
             throw;
         }
 
-        await CommitTransactionAsync(installation, transactionId, cancellationToken).ConfigureAwait(false);
+        await CommitTransactionAsync(installation, transactionId, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -324,16 +323,15 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
         string root = ValidateInstallation(installation);
         ValidateSnapshot(targetSnapshot);
         VerifySnapshotBinding(root, installation, targetSnapshot);
-        await EnsureDesktopNotRunningAsync(installation, cancellationToken).ConfigureAwait(false);
-        string digest = await ReadLocalStateKeyDigestAsync(installation, cancellationToken).ConfigureAwait(false);
+        await EnsureDesktopNotRunningAsync(installation, cancellationToken);
+        string digest = await ReadLocalStateKeyDigestAsync(installation, cancellationToken);
         if (!string.Equals(digest, targetSnapshot.LocalStateEncryptedKeySha256, StringComparison.OrdinalIgnoreCase)) {
             throw new InvalidDataException("Claude Local State key changed before transaction preparation.");
         }
 
         CookieFiles files = LocateSnapshotCookieFiles(root, targetSnapshot.CookieRelativePath);
         string config = ClaudeWindowsPathSafety.ResolveContainedPath(root, ConfigFileName);
-        byte[] original = await snapshotFileSystem.ReadSharedBoundedAsync(root, config, MaximumConfigBytes, cancellationToken)
-            .ConfigureAwait(false);
+        byte[] original = await snapshotFileSystem.ReadSharedBoundedAsync(root, config, MaximumConfigBytes, cancellationToken);
         byte[]? replacement = null;
         try {
             replacement = ReplaceAuthFields(original, targetSnapshot);
@@ -419,7 +417,7 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
         ClaudeDesktopSnapshotFileSystem fileSystem = new();
         ClaudeDesktopSnapshotFileSystem.FileMetadata metadata = fileSystem.CaptureMetadata(root, path);
         using ClaudeDesktopSnapshotFileSystem.SnapshotFile file = fileSystem.OpenLockedFile(root, path, metadata);
-        byte[] bytes = await file.ReadBoundedAsync(MaximumLocalStateBytes, cancellationToken).ConfigureAwait(false);
+        byte[] bytes = await file.ReadBoundedAsync(MaximumLocalStateBytes, cancellationToken);
         try {
             return ReadLocalStateKeyDigest(bytes);
         } finally {
@@ -805,7 +803,7 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
             path,
             MaximumCookieBytes,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
     }
 
     private static bool PathSetsEqual(IReadOnlyList<string> left, IReadOnlyList<string> right) {
@@ -879,7 +877,7 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
     ) {
         IClaudeDesktopProcessController.ProcessStatus status;
         try {
-            status = await processController.GetStatusAsync(installation, cancellationToken).ConfigureAwait(false);
+            status = await processController.GetStatusAsync(installation, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception failure) {
