@@ -55,8 +55,7 @@ public sealed class WindowsCodexDesktopSnapshotRepository : ICodexDesktopSnapsho
     /// <inheritdoc />
     public async Task<byte[]?> LoadAsync(Guid accountId, CancellationToken cancellationToken) {
         AtomicJsonFileStore.ReadResult file = await fileStore
-            .ReadAsync(GetSnapshotRelativePath(accountId), cancellationToken)
-            .ConfigureAwait(false);
+            .ReadAsync(GetSnapshotRelativePath(accountId), cancellationToken);
         if (!file.Exists) {
             return null;
         }
@@ -75,7 +74,7 @@ public sealed class WindowsCodexDesktopSnapshotRepository : ICodexDesktopSnapsho
         string relativePath = GetSnapshotRelativePath(accountId);
         SnapshotDocument document = new(SchemaVersion, accountId, Protect(content));
         byte[] serialized = JsonSerializer.SerializeToUtf8Bytes(document, JsonOptions);
-        await WriteReplacingAsync(relativePath, serialized, IsValidSnapshot, cancellationToken).ConfigureAwait(false);
+        await WriteReplacingAsync(relativePath, serialized, IsValidSnapshot, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -87,8 +86,7 @@ public sealed class WindowsCodexDesktopSnapshotRepository : ICodexDesktopSnapsho
 
     /// <inheritdoc />
     public async Task<ICodexDesktopSnapshotRepository.SwitchJournal?> LoadJournalAsync(CancellationToken cancellationToken) {
-        AtomicJsonFileStore.ReadResult file = await fileStore.ReadAsync(JournalRelativePath, cancellationToken)
-            .ConfigureAwait(false);
+        AtomicJsonFileStore.ReadResult file = await fileStore.ReadAsync(JournalRelativePath, cancellationToken);
         if (!file.Exists) {
             return null;
         }
@@ -129,7 +127,7 @@ public sealed class WindowsCodexDesktopSnapshotRepository : ICodexDesktopSnapsho
             journal.UpdatedAtUtc
         );
         byte[] serialized = JsonSerializer.SerializeToUtf8Bytes(document, JsonOptions);
-        await WriteReplacingAsync(JournalRelativePath, serialized, IsValidJournal, cancellationToken).ConfigureAwait(false);
+        await WriteReplacingAsync(JournalRelativePath, serialized, IsValidJournal, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -145,15 +143,14 @@ public sealed class WindowsCodexDesktopSnapshotRepository : ICodexDesktopSnapsho
         Func<byte[], bool> validate,
         CancellationToken cancellationToken
     ) {
-        AtomicJsonFileStore.ReadResult existing = await fileStore.ReadAsync(relativePath, cancellationToken)
-            .ConfigureAwait(false);
+        AtomicJsonFileStore.ReadResult existing = await fileStore.ReadAsync(relativePath, cancellationToken);
         AtomicJsonFileStore.WriteResult write = await fileStore.WriteAsync(
             relativePath,
             existing.Exists ? existing.Sha256 : null,
             content,
             validate,
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         if (!write.Saved) {
             throw new IOException("Codex Desktop snapshot data was changed by another operation.");
         }

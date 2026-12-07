@@ -20,9 +20,9 @@ public sealed class JsonNotificationDedupStore : INotificationDedupStore {
 
     /// <inheritdoc />
     public async Task<IReadOnlyCollection<string>> LoadAsync(CancellationToken cancellationToken) {
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         try {
-            AtomicJsonFileStore.ReadResult result = await store.ReadAsync(FileName, cancellationToken).ConfigureAwait(false);
+            AtomicJsonFileStore.ReadResult result = await store.ReadAsync(FileName, cancellationToken);
             sha256 = result.Exists ? result.Sha256 : null;
             if (!result.Exists) {
                 return [];
@@ -39,12 +39,12 @@ public sealed class JsonNotificationDedupStore : INotificationDedupStore {
 
     /// <inheritdoc />
     public async Task SaveAsync(IReadOnlyCollection<string> keys, CancellationToken cancellationToken) {
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         try {
             byte[] content = JsonSerializer.SerializeToUtf8Bytes(new Document(1, keys.ToArray()));
             AtomicJsonFileStore.WriteResult result = await store.WriteAsync(
                 FileName, sha256, content, bytes => JsonSerializer.Deserialize<Document>(bytes)?.SchemaVersion == 1, cancellationToken
-            ).ConfigureAwait(false);
+            );
             if (!result.Saved) {
                 throw new IOException("通知週期記錄已由其他程序修改。");
             }

@@ -139,15 +139,14 @@ public sealed class WindowsCodexDesktopProcessController : ICodexDesktopProcessC
             if (shutdownTargets.Length > 0) {
                 try {
                     await Task.Run(() => WindowsGracefulShutdown.RequestShutdown(shutdownTargets), CancellationToken.None)
-                        .WaitAsync(remaining, cancellationToken)
-                        .ConfigureAwait(false);
+                        .WaitAsync(remaining, cancellationToken);
                 } catch (TimeoutException) {
                 }
 
                 continue;
             }
 
-            await Task.Delay(remaining < PollInterval ? remaining : PollInterval, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(remaining < PollInterval ? remaining : PollInterval, cancellationToken);
         }
     }
 

@@ -8,7 +8,7 @@ public sealed class UpdateFeedApplyCoordinator {
     private bool applying;
 
     internal async Task<IDisposable> EnterAsync(CancellationToken cancellationToken) {
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         return new Lease(gate);
     }
 
@@ -17,7 +17,7 @@ public sealed class UpdateFeedApplyCoordinator {
     internal void BeginApply() => applying = true;
 
     internal async Task CancelApplyAsync() {
-        using IDisposable lease = await EnterAsync(CancellationToken.None).ConfigureAwait(false);
+        using IDisposable lease = await EnterAsync(CancellationToken.None);
         applying = false;
     }
 

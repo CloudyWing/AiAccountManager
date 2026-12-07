@@ -8,10 +8,10 @@
 
 ## 專案介紹
 
-Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。提供 Claude 與 Codex 的帳號快速切換、額度顯示，以及 Claude 切換帳號時的 Code Session 索引同步。
+Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。提供 Claude 與 Codex 的帳號快速切換與額度顯示、Antigravity 的額度顯示，以及 Claude 切換帳號時的 Code Session 索引同步。
 
 > [!WARNING]
-> 本專案為個人專案，功能依我自己的使用情境設計。帳號切換與額度查詢依賴 Claude Desktop、Codex Desktop 的本機檔案格式與非公開 API，官方更新後可能失效。
+> 本專案為個人專案，功能依我自己的使用情境設計。帳號切換與額度查詢依賴 Claude Desktop、Codex Desktop 的本機檔案格式與非公開 API，Antigravity 額度依賴 agy CLI 的 `agy usage --json` 輸出格式，官方更新後可能失效。
 
 ## 功能
 
@@ -19,7 +19,7 @@ Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。�
 - 切換 Codex Desktop 帳號時，先正常關閉 Desktop，再替換認證快照並重新啟動；失敗時回復原帳號。
 - 保存與切換 Claude Desktop 帳號。辨識 MSIX 與直接安裝版，以 profile API 核對身分；保存前要求 Desktop 已正常結束。
 - Claude 切換帳號時，將來源帳號的 Code Session 索引覆蓋到目標帳號；對話 transcript 為同機共用檔案，不複製或改寫。
-- 顯示 Claude 與 Codex 各帳號的額度、重置時間及最後成功更新時間；無成功資料時顯示未知，不填入 0%。
+- 顯示 Claude 與 Codex 各帳號、Antigravity 目前登入帳號的額度、重置時間與最後成功更新時間。Antigravity 剩餘 100% 的視窗顯示「額度充足」。無成功資料時顯示未知，不填入 0%。
 - 支援手動刷新及 1、5、15、30 分鐘排程，錯誤會保留最後一份完整快照並依退避時間重試。
 - 額度偏低時發出系統匣通知，同一個額度視窗以分鐘精度去重，每輪只發一則。
 - 重複啟動時喚醒既有視窗，不建立第二份背景服務；既有程序無回應時提示使用者。
@@ -31,6 +31,7 @@ Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。�
 - Windows x64、.NET SDK 10.0.403；global.json 固定 SDK 版本。
 - WPF + Microsoft.NET.Sdk.Razor Blazor Hybrid、WebView2 Evergreen Runtime、MudBlazor。
 - Codex app-server rust-v0.162.1，封裝與執行前都核對官方 release binary hash。
+- Antigravity 額度需另行安裝並登入 agy CLI，agy 不隨產品封裝。
 - Velopack 1.2.161；NuGet 套件版本集中於 Directory.Packages.props。
 - NUnit 5 測試專案；元件互動測試使用 bUnit，端對端 UI 測試使用 FlaUI（UIA3）。
 
@@ -87,7 +88,7 @@ dotnet test .\tests\AiAccountManager.Components.Tests\AiAccountManager.Component
 - `AiAccountManager.Components.Tests`：以 bUnit 驗證 Razor 元件的點擊、輸入與 callback 行為。
 - `AiAccountManager.UiTests`：以 FlaUI 啟動實際的桌面程式，驗證主視窗、WebView2 內容與頁面導覽；測試分類為 `UI`。
 
-UI 測試需要互動式 Windows 桌面與 WebView2 Runtime，並會啟動與測試相同組態建置的 Desktop 執行檔。程式以 `--data-root` 指向暫存目錄，不讀寫 `%LOCALAPPDATA%\AiAccountManager\data`；但仍會讀取本機 Claude Desktop 與 Codex 的安裝與登入狀態。程式採單一執行個體，執行 UI 測試前請先結束正在執行的 AI 帳號管理工具，否則測試會略過。
+UI 測試需要互動式 Windows 桌面與 WebView2 Runtime，並會啟動與測試相同組態建置的 Desktop 執行檔。程式以 `--data-root` 指向暫存目錄，不讀寫 `%LOCALAPPDATA%\AiAccountManager\data`。但仍會讀取本機 Claude Desktop、Codex 的安裝與登入狀態，並執行 `agy usage` 查詢 Antigravity 額度。程式採單一執行個體，執行 UI 測試前請先結束正在執行的 AI 帳號管理工具，否則測試會略過。
 
 ```powershell
 dotnet test .\tests\AiAccountManager.UiTests\AiAccountManager.UiTests.csproj -c Release --no-build --no-restore

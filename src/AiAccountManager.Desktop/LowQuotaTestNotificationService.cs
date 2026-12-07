@@ -48,7 +48,7 @@ public sealed class LowQuotaTestNotificationService : ILowQuotaTestNotificationS
     /// <inheritdoc />
     public async Task<bool> SendAsync(CancellationToken cancellationToken) {
         // 與還原工作互斥，避免舊的還原在新一次送出顯示圖示後、氣泡顯示前把圖示隱藏
-        await visibilityGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await visibilityGate.WaitAsync(cancellationToken);
         try {
             int token = Interlocked.Increment(ref generation);
             try {
@@ -73,7 +73,7 @@ public sealed class LowQuotaTestNotificationService : ILowQuotaTestNotificationS
                 Activatable: false
             );
             try {
-                return await sink.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                return await sink.SendAsync(request, cancellationToken);
             } finally {
                 _ = RestoreVisibilityAsync(token);
             }
@@ -84,8 +84,8 @@ public sealed class LowQuotaTestNotificationService : ILowQuotaTestNotificationS
 
     private async Task RestoreVisibilityAsync(int token) {
         try {
-            await Task.Delay(visibilityRestoreDelay).ConfigureAwait(false);
-            await visibilityGate.WaitAsync().ConfigureAwait(false);
+            await Task.Delay(visibilityRestoreDelay);
+            await visibilityGate.WaitAsync();
             try {
                 if (Volatile.Read(ref generation) != token) {
                     return;

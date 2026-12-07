@@ -1,0 +1,32 @@
+<MudPaper Elevation="0" Outlined="true" Class="content-card agy-quota-card" data-provider="agy">
+    <div class="account-card-heading">
+        <AccountAvatar DisplayName="Antigravity" Provider="agy" IconOnly="true" />
+        <div class="account-card-identity">
+            <MudText Typo="Typo.h6">Antigravity</MudText>
+        </div>
+    </div>
+    @foreach (AgyQuotaSnapshot.Group group in Snapshot?.Groups ?? []) {
+        <section class="agy-quota-group" aria-label="@group.Name">
+            <MudText Typo="Typo.subtitle2">@group.Name</MudText>
+            <div class="account-quota-grid">
+                <QuotaBar Label="5 小時"
+                          RemainingPercent="@group.FiveHour.RemainingPercent"
+                          IsFull="@group.FiveHour.IsFull"
+                          ResetText="@FormatResetTime(group.FiveHour.ResetsAtUtc)" />
+                <QuotaBar Label="每週"
+                          RemainingPercent="@group.Weekly.RemainingPercent"
+                          IsFull="@group.Weekly.IsFull"
+                          ResetText="@FormatResetTime(group.Weekly.ResetsAtUtc)" />
+            </div>
+        </section>
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired]
+    public AgyQuotaSnapshot? Snapshot { get; set; }
+
+    private static string FormatResetTime(DateTimeOffset? resetsAtUtc) {
+        return resetsAtUtc?.ToLocalTime().ToString("yyyy/MM/dd HH:mm", CultureInfo.InvariantCulture) ?? "未知";
+    }
+}

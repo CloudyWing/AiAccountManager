@@ -21,10 +21,10 @@ public sealed class LowQuotaNotificationEvaluator {
         if (!enabled || threshold is < 5 or > 50 || snapshots.Count == 0) {
             return [];
         }
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await gate.WaitAsync(cancellationToken);
         try {
             if (sent is null) {
-                IReadOnlyCollection<string> keys = await store.LoadAsync(cancellationToken).ConfigureAwait(false);
+                IReadOnlyCollection<string> keys = await store.LoadAsync(cancellationToken);
                 sent = new HashSet<string>(StringComparer.Ordinal);
                 foreach (string key in keys) {
                     if (NotificationCycleKey.TryMigrateLegacy(key, out string migrated)) {
@@ -34,11 +34,11 @@ public sealed class LowQuotaNotificationEvaluator {
                 }
             }
             if (dirty) {
-                await SaveAsync(cancellationToken).ConfigureAwait(false);
+                await SaveAsync(cancellationToken);
             }
             List<Candidate> candidates = [];
             foreach (NotificationSnapshot snapshot in snapshots) {
-                if (snapshot.AccountId == Guid.Empty || snapshot.Provider is not ("claude" or "codex")) {
+                if (snapshot.AccountId == Guid.Empty || snapshot.Provider is not ("claude" or "codex" or "agy")) {
                     continue;
                 }
                 foreach (NotificationWindow window in snapshot.Windows) {
@@ -50,7 +50,7 @@ public sealed class LowQuotaNotificationEvaluator {
                     if (remaining >= threshold) {
                         if (window.ResetsAtUtc is null && sent.Remove(key)) {
                             dirty = true;
-                            await SaveAsync(cancellationToken).ConfigureAwait(false);
+                            await SaveAsync(cancellationToken);
                         }
                         continue;
                     }
@@ -59,7 +59,11 @@ public sealed class LowQuotaNotificationEvaluator {
             }
             Candidate? selected = candidates.Where(candidate => !candidate.DedupHit)
                 .OrderBy(candidate => candidate.Remaining)
-                .ThenBy(candidate => candidate.Snapshot.Provider == "codex" ? 0 : 1)
+                .ThenBy(candidate => candidate.Snapshot.Provider switch {
+                    "codex" => 0,
+                    "claude" => 1,
+                    _ => 2
+                })
                 .ThenBy(candidate => candidate.Window.Key == "five-hour" ? 0 : 1)
                 .FirstOrDefault();
             bool success = false;
@@ -73,11 +77,11 @@ public sealed class LowQuotaNotificationEvaluator {
                 success = await sink.SendAsync(
                     new(LowQuotaNotificationMessage.Title, message, LowQuotaNotificationMessage.Type, selected.Snapshot.Provider),
                     cancellationToken
-                ).ConfigureAwait(false);
+                );
                 if (success) {
                     sent.Add(selected.Key);
                     dirty = true;
-                    await SaveAsync(cancellationToken).ConfigureAwait(false);
+                    await SaveAsync(cancellationToken);
                 }
             }
             return candidates.Select(candidate => {
@@ -94,7 +98,7 @@ public sealed class LowQuotaNotificationEvaluator {
     }
 
     private async Task SaveAsync(CancellationToken cancellationToken) {
-        await store.SaveAsync(sent!.ToArray(), cancellationToken).ConfigureAwait(false);
+        await store.SaveAsync(sent!.ToArray(), cancellationToken);
         dirty = false;
     }
 

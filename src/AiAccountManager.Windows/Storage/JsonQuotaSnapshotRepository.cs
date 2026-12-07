@@ -28,8 +28,7 @@ public sealed class JsonQuotaSnapshotRepository : IQuotaSnapshotRepository {
         ValidateAccountId(accountId);
         string relativePath = GetRelativePath(accountId);
         AtomicJsonFileStore.ReadResult file = await fileStore
-            .ReadAsync(relativePath, cancellationToken)
-            .ConfigureAwait(false);
+            .ReadAsync(relativePath, cancellationToken);
         if (!file.Exists) {
             return null;
         }
@@ -58,8 +57,7 @@ public sealed class JsonQuotaSnapshotRepository : IQuotaSnapshotRepository {
         string relativePath = GetRelativePath(snapshot.AccountId);
         byte[] content = JsonSerializer.SerializeToUtf8Bytes(new QuotaSnapshotDocument(1, snapshot), JsonOptions);
         AtomicJsonFileStore.WriteResult write = await fileStore
-            .WriteAsync(relativePath, expectedSha256, content, IsValidDocument, cancellationToken)
-            .ConfigureAwait(false);
+            .WriteAsync(relativePath, expectedSha256, content, IsValidDocument, cancellationToken);
         if (!write.Saved) {
             return new IQuotaSnapshotRepository.SaveResult(false, null, write.Conflict);
         }

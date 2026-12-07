@@ -1,9 +1,11 @@
 using CloudyWing.AiAccountManager.Application.Accounts;
+using CloudyWing.AiAccountManager.Application.Agy;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Desktop.Components.Dashboard;
+using CloudyWing.AiAccountManager.Tests.Agy;
 using CloudyWing.AiAccountManager.Tests.Claude;
 using CloudyWing.AiAccountManager.Tests.Codex;
 using NUnit.Framework;
@@ -67,7 +69,13 @@ public sealed class CodexDashboardNavigationTests {
             new ExclusiveOperationCoordinator()
         );
         (ClaudeAccountService claudeAccounts, ClaudeQuotaService claudeQuota) = CreateClaudeServices();
-        DashboardOverviewReader reader = new(identityService, quotaService, claudeAccounts, claudeQuota);
+        AgyQuotaService agyQuota = new(
+            new AgyTestUsageClient(),
+            new AgyTestQuotaRepository(),
+            new ExclusiveOperationCoordinator(),
+            new AgyTestClock()
+        );
+        DashboardOverviewReader reader = new(identityService, quotaService, claudeAccounts, claudeQuota, agyQuota);
         TaskCompletionSource<bool> monitoringReadStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         EventHandler monitoringStateChanged = (_, _) => {
             CodexLocalIdentitySnapshot snapshot = identityService.CurrentSnapshot;

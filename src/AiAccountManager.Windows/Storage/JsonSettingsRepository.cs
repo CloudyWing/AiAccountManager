@@ -24,15 +24,13 @@ public sealed class JsonSettingsRepository : ISettingsRepository {
     /// <inheritdoc />
     public async Task<ISettingsRepository.Snapshot> LoadAsync(CancellationToken cancellationToken) {
         AtomicJsonFileStore.ReadResult file = await fileStore
-            .ReadAsync(FilePath, cancellationToken)
-            .ConfigureAwait(false);
+            .ReadAsync(FilePath, cancellationToken);
         if (!file.Exists) {
             byte[] defaults = JsonSerializer.SerializeToUtf8Bytes(AppSettings.Defaults, JsonOptions);
             AtomicJsonFileStore.WriteResult write = await fileStore
-                .WriteAsync(FilePath, null, defaults, IsValidDocument, cancellationToken)
-                .ConfigureAwait(false);
+                .WriteAsync(FilePath, null, defaults, IsValidDocument, cancellationToken);
             if (write.Conflict) {
-                return await LoadAsync(cancellationToken).ConfigureAwait(false);
+                return await LoadAsync(cancellationToken);
             }
 
             return new ISettingsRepository.Snapshot(AppSettings.Defaults, write.Sha256);
@@ -55,8 +53,7 @@ public sealed class JsonSettingsRepository : ISettingsRepository {
 
         byte[] content = JsonSerializer.SerializeToUtf8Bytes(settings, JsonOptions);
         AtomicJsonFileStore.WriteResult write = await fileStore
-            .WriteAsync(FilePath, expectedSha256, content, IsValidDocument, cancellationToken)
-            .ConfigureAwait(false);
+            .WriteAsync(FilePath, expectedSha256, content, IsValidDocument, cancellationToken);
         if (!write.Saved) {
             return new ISettingsRepository.SaveResult(false, null, write.Conflict);
         }

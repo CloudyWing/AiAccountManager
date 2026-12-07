@@ -63,7 +63,9 @@ public sealed class CodexResetCreditAutoUseService : IDisposable {
             throw new InvalidOperationException("自動使用排程已啟動。");
         }
         stop = new CancellationTokenSource();
-        loop = RunAsync(stop.Token);
+        CancellationToken token = stop.Token;
+        // 迴圈需在執行緒集區執行，不依賴呼叫端的內容脈絡；否則從 UI 執行緒啟動時，每次續行都排回 Dispatcher。
+        loop = Task.Run(() => RunAsync(token));
         return Task.CompletedTask;
     }
 
@@ -73,7 +75,7 @@ public sealed class CodexResetCreditAutoUseService : IDisposable {
     public async Task StopAsync(CancellationToken cancellationToken) {
         stop?.Cancel();
         if (loop is not null) {
-            try { await loop.WaitAsync(cancellationToken).ConfigureAwait(false); }
+            try { await loop.WaitAsync(cancellationToken); }
             catch (OperationCanceledException) when (stop?.IsCancellationRequested == true && !cancellationToken.IsCancellationRequested) { }
         }
     }
@@ -90,27 +92,27 @@ public sealed class CodexResetCreditAutoUseService : IDisposable {
         while (!token.IsCancellationRequested) {
             try {
                 while (signals.Reader.TryRead(out _)) { }
-                await ReloadAttemptsAsync(token).ConfigureAwait(false);
+                await ReloadAttemptsAsync(token);
                 bool enabled = settings.Settings?.AutoUseResetCredits == true;
                 if (enabled && !wasEnabled) {
                     foreach (CodexAccountProfile account in settings.Accounts.ToArray()) {
                         if (settings.Settings?.AutoUseResetCredits != true) { break; }
-                        await quotas.RefreshAsync(account.AccountId, token).ConfigureAwait(false);
+                        await quotas.RefreshAsync(account.AccountId, token);
                     }
                 }
                 wasEnabled = enabled;
-                DateTimeOffset? next = enabled ? await ProcessAsync(token).ConfigureAwait(false) : null;
+                DateTimeOffset? next = enabled ? await ProcessAsync(token) : null;
                 using CancellationTokenSource wait = CancellationTokenSource.CreateLinkedTokenSource(token);
                 Task signal = signals.Reader.WaitToReadAsync(wait.Token).AsTask();
                 Task timer = next.HasValue
                     ? delay.WaitAsync(next.Value > clock.UtcNow ? next.Value - clock.UtcNow : TimeSpan.FromSeconds(1), wait.Token)
                     : delay.WaitAsync(Timeout.InfiniteTimeSpan, wait.Token);
-                await Task.WhenAny(signal, timer).ConfigureAwait(false);
+                await Task.WhenAny(signal, timer);
                 wait.Cancel();
             } catch (OperationCanceledException) when (token.IsCancellationRequested) {
                 return;
             } catch (Exception) {
-                await delay.WaitAsync(TimeSpan.FromMinutes(1), token).ConfigureAwait(false);
+                await delay.WaitAsync(TimeSpan.FromMinutes(1), token);
             }
         }
     }
@@ -119,7 +121,7 @@ public sealed class CodexResetCreditAutoUseService : IDisposable {
         int minutes = settings.Settings?.AutoUseResetCreditsMinutes ?? 30;
         List<(CodexAccountProfile Account, ResetCredit Credit)> candidates = [];
         foreach (CodexAccountProfile account in settings.Accounts.ToArray()) {
-            QuotaSnapshotView view = await quotas.GetViewAsync(account.AccountId, token).ConfigureAwait(false);
+            QuotaSnapshotView view = await quotas.GetViewAsync(account.AccountId, token);
             if (view.Snapshot?.ProfileRevision != account.ProfileRevision) { continue; }
             foreach (ResetCredit credit in view.Snapshot.LastSuccessfulSnapshot?.ResetCredits?.Credits ?? []) {
                 if (credit.Status == "available" && !string.IsNullOrWhiteSpace(credit.Id)
@@ -133,7 +135,7 @@ public sealed class CodexResetCreditAutoUseService : IDisposable {
             DateTimeOffset due = credit.ExpiresAtUtc!.Value.AddMinutes(-minutes);
             if (due > clock.UtcNow) { return due; }
             if (settings.Settings?.AutoUseResetCredits != true) { return null; }
-            await TryUseAsync(account, credit, token).ConfigureAwait(false);
+            await TryUseAsync(account, credit, token);
             if (!attempts.Any(item => item.AccountId == account.AccountId && item.CreditId == credit.Id)) {
                 return clock.UtcNow.AddSeconds(1);
             }
@@ -151,40 +153,40 @@ public sealed class CodexResetCreditAutoUseService : IDisposable {
                 credit.Id, attempt.IdempotencyKey, async cancellation => {
                     AppSettings? current = settings.Settings;
                     if (current?.AutoUseResetCredits != true) { return false; }
-                    QuotaSnapshotView view = await quotas.GetViewAsync(account.AccountId, cancellation).ConfigureAwait(false);
+                    QuotaSnapshotView view = await quotas.GetViewAsync(account.AccountId, cancellation);
                     ResetCredit? latest = view.Snapshot?.LastSuccessfulSnapshot?.ResetCredits?.Credits?
                         .FirstOrDefault(item => item.Id == credit.Id && item.Status == "available");
                     if (view.Snapshot?.ProfileRevision != account.ProfileRevision || latest?.ExpiresAtUtc is not DateTimeOffset expiry
                         || expiry <= clock.UtcNow || expiry.AddMinutes(-current.AutoUseResetCreditsMinutes) > clock.UtcNow) { return false; }
-                    recorded = await repository.TryBeginAsync(attempt, cancellation).ConfigureAwait(false);
+                    recorded = await repository.TryBeginAsync(attempt, cancellation);
                     if (recorded) {
                         lock (sync) {
                             attempts = attempts.Append(attempt).ToArray();
                         }
                     }
                     return recorded && settings.Settings?.AutoUseResetCredits == true && !cancellation.IsCancellationRequested;
-                }, work.Token).ConfigureAwait(false);
+                }, work.Token);
             if (recorded) {
-                await repository.CompleteAsync(attempt with { Result = result }, CancellationToken.None).ConfigureAwait(false);
-                await ReloadAttemptsAsync(CancellationToken.None).ConfigureAwait(false);
-                await NotifyAsync(account, result).ConfigureAwait(false);
+                await repository.CompleteAsync(attempt with { Result = result }, CancellationToken.None);
+                await ReloadAttemptsAsync(CancellationToken.None);
+                await NotifyAsync(account, result);
             }
         } catch (OperationCanceledException) when (recorded) {
             try {
-                await repository.CompleteAsync(attempt with { Result = "unconfirmed" }, CancellationToken.None).ConfigureAwait(false);
+                await repository.CompleteAsync(attempt with { Result = "unconfirmed" }, CancellationToken.None);
             } finally {
-                await ReloadAttemptsAsync(CancellationToken.None).ConfigureAwait(false);
+                await ReloadAttemptsAsync(CancellationToken.None);
             }
-            await NotifyAsync(account, "unconfirmed").ConfigureAwait(false);
+            await NotifyAsync(account, "unconfirmed");
         } catch (CodexAppServerRpcException) when (recorded) {
             try {
-                await repository.CompleteAsync(attempt with { Result = "error" }, CancellationToken.None).ConfigureAwait(false);
+                await repository.CompleteAsync(attempt with { Result = "error" }, CancellationToken.None);
             } finally {
-                await ReloadAttemptsAsync(CancellationToken.None).ConfigureAwait(false);
+                await ReloadAttemptsAsync(CancellationToken.None);
             }
-            await NotifyAsync(account, "error").ConfigureAwait(false);
+            await NotifyAsync(account, "error");
         } catch (Exception) {
-            if (recorded) { await ReloadAttemptsAsync(CancellationToken.None).ConfigureAwait(false); }
+            if (recorded) { await ReloadAttemptsAsync(CancellationToken.None); }
         } finally {
             lock (sync) { if (ReferenceEquals(enabledWork, work)) { enabledWork = null; } }
         }
@@ -196,7 +198,7 @@ public sealed class CodexResetCreditAutoUseService : IDisposable {
         string name = string.IsNullOrWhiteSpace(account.Alias) ? account.MaskedIdentity : account.Alias;
         try {
             await notifications.SendAsync(new NotificationRequest("重置券自動使用", $"{name}：{ResultText(result)}",
-                "reset-credit-auto-use", "codex"), CancellationToken.None).ConfigureAwait(false);
+                "reset-credit-auto-use", "codex"), CancellationToken.None);
         } catch (Exception) {
             // 通知失敗不影響已保存的使用紀錄，卡片仍會顯示結果。
         }
@@ -213,7 +215,7 @@ public sealed class CodexResetCreditAutoUseService : IDisposable {
     };
 
     private async Task ReloadAttemptsAsync(CancellationToken token) {
-        IReadOnlyList<CodexResetCreditAttempt> loaded = await repository.LoadAsync(token).ConfigureAwait(false);
+        IReadOnlyList<CodexResetCreditAttempt> loaded = await repository.LoadAsync(token);
         lock (sync) { attempts = loaded; }
         StateChanged?.Invoke(this, EventArgs.Empty);
     }

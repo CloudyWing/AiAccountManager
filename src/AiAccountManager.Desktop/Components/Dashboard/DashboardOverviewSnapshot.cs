@@ -42,7 +42,10 @@ public sealed record DashboardOverviewSnapshot {
         Codex,
 
         /// <summary>Claude Desktop。</summary>
-        Claude
+        Claude,
+
+        /// <summary>Antigravity（agy CLI）。</summary>
+        Agy
     }
 
     /// <summary>
@@ -108,11 +111,13 @@ public sealed record DashboardOverviewSnapshot {
     /// <param name="Scope">可供畫面顯示的模型或視窗範圍。</param>
     /// <param name="RemainingPercent">已知的剩餘比例；無效或未知時為 null。</param>
     /// <param name="ResetsAtUtc">來源回傳的重設時間。</param>
+    /// <param name="IsFull">若剩餘額度為滿額則為 <see langword="true" />；否則為 <see langword="false" />。</param>
     public sealed record QuotaWindow(
         string Key,
         string Label,
         string? Scope,
         decimal? RemainingPercent,
-        DateTimeOffset? ResetsAtUtc
+        DateTimeOffset? ResetsAtUtc,
+        bool IsFull = false
     );
 }

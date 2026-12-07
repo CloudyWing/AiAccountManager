@@ -12,6 +12,7 @@
     <None Update="Codex\Fixtures\RateLimits\**\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Claude\Fixtures\**\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Claude\Fixtures\**\*.jsonl" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Agy\Fixtures\**\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

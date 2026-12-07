@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Reflection;
 using FlaUI.Core;
@@ -31,6 +32,7 @@ public sealed class DesktopAppSession : IDisposable {
     private const string ProcessName = "CloudyWing.AiAccountManager.Desktop";
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan AttachTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly string workingRoot;
@@ -118,7 +120,17 @@ public sealed class DesktopAppSession : IDisposable {
         // FlaUI 的 Application 讀不到結束代碼，且會處置交給它的 Process；保留另一個自行啟動的 Process 供 ExitCode 使用。
         Process process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("無法啟動 Desktop 程式。");
-        Application application = Application.Attach(process.Id);
+        Application application;
+        try {
+            application = AttachWhenReady(process);
+        } catch {
+            // 附加失敗時 FlaUI 尚未接手程序，必須自行結束它，否則殘留的實例會讓後續測試全部略過。
+            TryKill(process);
+            process.Dispose();
+            TryDeleteDirectory(workingRoot);
+            throw;
+        }
+
         UIA3Automation automation = new();
         try {
             bool rendered = Retry.WhileFalse(
@@ -271,6 +283,28 @@ public sealed class DesktopAppSession : IDisposable {
         return File.Exists(diagnosticsPath)
             ? Environment.NewLine + "啟動診斷：" + Environment.NewLine + File.ReadAllText(diagnosticsPath)
             : string.Empty;
+    }
+
+    // 剛啟動的程序可能尚未載入主模組，此時 FlaUI 讀取模組路徑會拋 Win32Exception（錯誤 299），稍候重試。
+    private static Application AttachWhenReady(Process process) {
+        Stopwatch elapsed = Stopwatch.StartNew();
+        while (true) {
+            try {
+                return Application.Attach(process.Id);
+            } catch (Win32Exception) when (elapsed.Elapsed < AttachTimeout && !process.HasExited) {
+                Thread.Sleep(PollInterval);
+            }
+        }
+    }
+
+    private static void TryKill(Process process) {
+        try {
+            if (!process.HasExited) {
+                process.Kill(entireProcessTree: true);
+            }
+        } catch (InvalidOperationException) {
+            // 程序已經結束。
+        }
     }
 
     private static void ForceStop(Application application) {

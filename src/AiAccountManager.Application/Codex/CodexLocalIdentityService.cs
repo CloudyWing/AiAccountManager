@@ -109,16 +109,16 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
 
         RaiseStateChanged();
         try {
-            await fileChangeNotifier.StartAsync(cancellationToken).ConfigureAwait(false);
+            await fileChangeNotifier.StartAsync(cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
-            await StopMonitoringAsync().ConfigureAwait(false);
+            await StopMonitoringAsync();
             throw;
         } catch (Exception) {
             UpdateMonitoringAvailability(false);
         }
 
         try {
-            return await ReadCurrentSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            return await ReadCurrentSnapshotAsync(cancellationToken);
         } catch (OperationCanceledException) when (
             !cancellationToken.IsCancellationRequested
             && IsMonitoringActive()
@@ -165,7 +165,7 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
         readCancellation?.Cancel();
         RaiseStateChanged();
         try {
-            await fileChangeNotifier.StopAsync().ConfigureAwait(false);
+            await fileChangeNotifier.StopAsync();
         } catch (ObjectDisposedException) {
         }
     }
@@ -206,9 +206,10 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
 
         bool readGateAcquired = false;
         try {
-            await readGate.WaitAsync(requestCancellation.Token).ConfigureAwait(false);
+            // 使用 ForceYielding 的原因見私有 ReadCurrentSnapshotAsync 的 gate 等待說明。
+            await readGate.WaitAsync(requestCancellation.Token).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             readGateAcquired = true;
-            return await ReadSnapshotUnderGateAsync(requestCancellation.Token).ConfigureAwait(false);
+            return await ReadSnapshotUnderGateAsync(requestCancellation.Token);
         } finally {
             if (readGateAcquired) {
                 readGate.Release();
@@ -253,14 +254,16 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
             previousCancellation?.Cancel();
             RaiseStateChanged();
             try {
-                await readGate.WaitAsync(requestCancellation.Token).ConfigureAwait(false);
+                // 持有 readGate 期間的續行不能回到呼叫端的 UI 內容脈絡，否則 Dispatcher 關閉後 gate 不會釋放，
+                // DisposeAsync 會永久等待。gate 同步取得時，單純不捕捉內容的等待不會切換執行緒，
+                // ForceYielding 才能保證之後整段持有 gate 的流程都在執行緒集區執行。
+                await readGate.WaitAsync(requestCancellation.Token).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                 readGateAcquired = true;
                 if (!IsCurrentGeneration(generation)) {
                     return CurrentSnapshot;
                 }
 
-                CodexLocalIdentitySnapshot result = await ReadSnapshotUnderGateAsync(requestCancellation.Token)
-                    .ConfigureAwait(false);
+                CodexLocalIdentitySnapshot result = await ReadSnapshotUnderGateAsync(requestCancellation.Token);
                 return PublishIfCurrent(generation, result);
             } catch (OperationCanceledException) when (requestCancellation.Token.IsCancellationRequested) {
                 throw;
@@ -288,9 +291,7 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
     private async Task<CodexLocalIdentitySnapshot> ReadSnapshotUnderGateAsync(CancellationToken cancellationToken) {
         CodexLocalAuthIdentity? identity = null;
         try {
-            CodexLocalAuthReadResult readResult = await authIdentityReader
-                .ReadCurrentAsync(cancellationToken)
-                .ConfigureAwait(false);
+            CodexLocalAuthReadResult readResult = await authIdentityReader.ReadCurrentAsync(cancellationToken);
             identity = readResult.Identity;
             if (readResult.Status != CodexLocalAuthReadStatus.Success) {
                 return CreateSnapshot(MapReadStatus(readResult.Status), null, null, clock.UtcNow);
@@ -300,7 +301,7 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
                 return CreateSnapshot(CodexLocalIdentityStatus.IdentityUnavailable, null, null, clock.UtcNow);
             }
 
-            return await MatchProfileAsync(identity, cancellationToken).ConfigureAwait(false);
+            return await MatchProfileAsync(identity, cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -319,7 +320,7 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
         ObjectDisposedException.ThrowIf(isDisposed, this);
         CodexDesktopProcessStatusSnapshot result;
         try {
-            result = await processStatusSource.ReadStatusAsync(cancellationToken).ConfigureAwait(false);
+            result = await processStatusSource.ReadStatusAsync(cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -350,10 +351,10 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
         }
 
         lifetimeCancellation.Cancel();
-        await StopMonitoringAfterDisposeAsync().ConfigureAwait(false);
-        await readGate.WaitAsync().ConfigureAwait(false);
+        await StopMonitoringAfterDisposeAsync();
+        await readGate.WaitAsync();
         readGate.Release();
-        await fileChangeNotifier.DisposeAsync().ConfigureAwait(false);
+        await fileChangeNotifier.DisposeAsync();
         readGate.Dispose();
         lifetimeCancellation.Dispose();
     }
@@ -373,7 +374,7 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
 
         IAccountCatalogRepository.Snapshot catalog;
         try {
-            catalog = await catalogRepository.LoadAsync(cancellationToken).ConfigureAwait(false);
+            catalog = await catalogRepository.LoadAsync(cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -384,7 +385,7 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
             Guid[] matches = FindMatches(catalog.Accounts, identity.AccountId, fingerprint);
             IAccountCatalogRepository.Snapshot verifiedCatalog;
             try {
-                verifiedCatalog = await catalogRepository.LoadAsync(cancellationToken).ConfigureAwait(false);
+                verifiedCatalog = await catalogRepository.LoadAsync(cancellationToken);
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 throw;
             } catch (Exception) {
@@ -507,7 +508,7 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
 
     private async Task ReadAfterFileChangeAsync() {
         try {
-            await ReadCurrentSnapshotAsync(lifetimeCancellation.Token, true, true).ConfigureAwait(false);
+            await ReadCurrentSnapshotAsync(lifetimeCancellation.Token, true, true);
         } catch (OperationCanceledException) {
         } catch (ObjectDisposedException) {
         }
@@ -545,7 +546,7 @@ public sealed class CodexLocalIdentityService : IAsyncDisposable {
 
         readCancellation?.Cancel();
         try {
-            await fileChangeNotifier.StopAsync().ConfigureAwait(false);
+            await fileChangeNotifier.StopAsync();
         } catch (ObjectDisposedException) {
         }
     }

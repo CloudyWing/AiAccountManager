@@ -66,8 +66,9 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
         output = process.StandardOutput;
         writeLineAsync = writeLineOverride ?? ((line, cancellationToken) => new ValueTask(input.WriteLineAsync(line, cancellationToken)));
         flushAsync = flushOverride ?? (cancellationToken => input.FlushAsync(cancellationToken));
-        readerTask = ReadMessagesAsync();
-        stderrDrainTask = DrainStandardErrorAsync();
+        // 讀取迴圈需在執行緒集區執行，不依賴建立者的內容脈絡；否則在 UI 執行緒建立時，Dispatcher 停止後迴圈不再前進。
+        readerTask = Task.Run(ReadMessagesAsync);
+        stderrDrainTask = Task.Run(DrainStandardErrorAsync);
     }
 
     /// <inheritdoc />
@@ -85,8 +86,7 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
         }
 
         await foreach (CodexAppServerNotification notification in notifications.Reader
-            .ReadAllAsync(cancellationToken)
-            .ConfigureAwait(false)) {
+            .ReadAllAsync(cancellationToken)) {
             yield return notification;
         }
     }
@@ -113,8 +113,8 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
                 },
                 cancellationToken,
                 allowBeforeInitialize: true
-            ).ConfigureAwait(false);
-            await SendNotificationAsync("initialized", null, cancellationToken).ConfigureAwait(false);
+            );
+            await SendNotificationAsync("initialized", null, cancellationToken);
         } catch {
             Interlocked.Exchange(ref initialized, 0);
             throw;
@@ -128,7 +128,7 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
             "account/login/start",
             new { type = "chatgpt" },
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         RequireObject(result, "login response");
         string type = ReadRequiredString(result, "type");
         string loginId = ReadRequiredString(result, "loginId");
@@ -162,8 +162,7 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
             timeoutSource.Token
         );
         try {
-            await foreach (CodexAppServerNotification notification in ReadNotificationsAsync(linkedSource.Token)
-                .ConfigureAwait(false)) {
+            await foreach (CodexAppServerNotification notification in ReadNotificationsAsync(linkedSource.Token)) {
                 if (!string.Equals(notification.Method, "account/login/completed", StringComparison.Ordinal)) {
                     continue;
                 }
@@ -197,7 +196,7 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
             "account/login/cancel",
             new { loginId },
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         RequireObject(result, "login cancellation response");
         string status = ReadRequiredString(result, "status");
         return status switch {
@@ -214,7 +213,7 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
             "account/read",
             new { refreshToken },
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         RequireObject(result, "account response");
         if (!result.TryGetProperty("requiresOpenaiAuth", out JsonElement requiresAuth)
             || requiresAuth.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) {
@@ -243,7 +242,7 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
             "account/rateLimits/read",
             new { },
             cancellationToken
-        ).ConfigureAwait(false);
+        );
         RequireObject(result, "rate-limit response");
         return result.Clone();
     }
@@ -254,8 +253,7 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
         object parameters = creditId is null
             ? new { idempotencyKey }
             : new { idempotencyKey, creditId };
-        JsonElement result = await RequestAsync("account/rateLimitResetCredit/consume", parameters, cancellationToken)
-            .ConfigureAwait(false);
+        JsonElement result = await RequestAsync("account/rateLimitResetCredit/consume", parameters, cancellationToken);
         RequireObject(result, "reset credit response");
         return ReadRequiredString(result, "outcome");
     }
@@ -263,7 +261,7 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
     /// <inheritdoc />
     public async Task LogoutAsync(CancellationToken cancellationToken) {
         EnsureInitialized();
-        _ = await RequestAsync("account/logout", new { }, cancellationToken).ConfigureAwait(false);
+        _ = await RequestAsync("account/logout", new { }, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -277,21 +275,21 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
             if (!process.HasExited) {
                 using CancellationTokenSource gracefulExitTimeout = new(TimeSpan.FromSeconds(5));
                 try {
-                    await process.WaitForExitAsync(gracefulExitTimeout.Token).ConfigureAwait(false);
+                    await process.WaitForExitAsync(gracefulExitTimeout.Token);
                 } catch (OperationCanceledException) {
                     process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync().ConfigureAwait(false);
+                    await process.WaitForExitAsync();
                 }
             }
 
             try {
-                await readerTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                await readerTask.WaitAsync(TimeSpan.FromSeconds(5));
             } catch (TimeoutException) {
                 process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync().ConfigureAwait(false);
+                await process.WaitForExitAsync();
             }
 
-            await stderrDrainTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            await stderrDrainTask.WaitAsync(TimeSpan.FromSeconds(5));
         } finally {
             process.Dispose();
             writerGate.Dispose();
@@ -322,7 +320,7 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
 
         bool requestSent = false;
         try {
-            await writerGate.WaitAsync(linkedSource.Token).ConfigureAwait(false);
+            await writerGate.WaitAsync(linkedSource.Token);
             try {
                 EnsureActive();
                 string request = JsonSerializer.Serialize(new {
@@ -331,13 +329,13 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
                     method,
                     @params = parameters
                 }, JsonOptions);
-                await WriteMessageAsync(request, linkedSource.Token).ConfigureAwait(false);
+                await WriteMessageAsync(request, linkedSource.Token);
                 requestSent = true;
             } finally {
                 writerGate.Release();
             }
 
-            return await responseSource.Task.WaitAsync(linkedSource.Token).ConfigureAwait(false);
+            return await responseSource.Task.WaitAsync(linkedSource.Token);
         } catch (OperationCanceledException) when (timeoutSource.IsCancellationRequested
             && !cancellationToken.IsCancellationRequested) {
             throw new TimeoutException("Codex app-server request timed out.");
@@ -359,10 +357,10 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
         string notification = parameters is null
             ? JsonSerializer.Serialize(new { jsonrpc = "2.0", method }, JsonOptions)
             : JsonSerializer.Serialize(new { jsonrpc = "2.0", method, @params = parameters }, JsonOptions);
-        await writerGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await writerGate.WaitAsync(cancellationToken);
         try {
             EnsureActive();
-            await WriteMessageAsync(notification, cancellationToken).ConfigureAwait(false);
+            await WriteMessageAsync(notification, cancellationToken);
         } finally {
             writerGate.Release();
         }
@@ -371,8 +369,8 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
     private async Task WriteMessageAsync(string message, CancellationToken cancellationToken) {
         cancellationToken.ThrowIfCancellationRequested();
         try {
-            await writeLineAsync(message.AsMemory(), cancellationToken).ConfigureAwait(false);
-            await flushAsync(cancellationToken).ConfigureAwait(false);
+            await writeLineAsync(message.AsMemory(), cancellationToken);
+            await flushAsync(cancellationToken);
         } catch (Exception exception) {
             Interlocked.CompareExchange(ref failure, exception, null);
             try {
@@ -392,7 +390,7 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
     private async Task ReadMessagesAsync() {
         try {
             while (true) {
-                string? line = await output.ReadLineAsync().ConfigureAwait(false);
+                string? line = await output.ReadLineAsync();
                 if (line is null) {
                     throw new EndOfStreamException("Codex app-server closed its protocol stream.");
                 }
@@ -568,7 +566,7 @@ public sealed class CodexAppServerSession : ICodexAppServerSession {
     }
 
     private async Task DrainStandardErrorAsync() {
-        while (await process.StandardError.ReadLineAsync().ConfigureAwait(false) is not null) {
+        while (await process.StandardError.ReadLineAsync() is not null) {
         }
     }
 

@@ -21,6 +21,39 @@ public sealed class TrayNotificationSinkTests {
     }
 
     [Test]
+    public async Task SendAsync_AgyProvider_ShowsBalloonAndClickActivatesAgy() {
+        FakeTray tray = new();
+        using TrayNotificationSink sink = new(tray);
+        string? activated = null;
+        sink.Activated += provider => activated = provider;
+
+        bool sent = await sink.SendAsync(new("額度偏低", "Antigravity Gemini Models 5 小時額度剩 15%", "low-quota", "agy"), CancellationToken.None);
+        tray.Click();
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(sent, Is.True);
+            Assert.That(tray.SentCount, Is.EqualTo(1));
+            Assert.That(activated, Is.EqualTo("agy"));
+        }
+    }
+
+    [Test]
+    public async Task SendAsync_AgyNonActivatable_ShowsBalloonButClickDoesNotActivate() {
+        FakeTray tray = new();
+        using TrayNotificationSink sink = new(tray);
+        string? activated = null;
+        sink.Activated += provider => activated = provider;
+
+        bool sent = await sink.SendAsync(new("title", "message", "test", "agy", false), CancellationToken.None);
+        tray.Click();
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(sent, Is.True);
+            Assert.That(activated, Is.Null);
+        }
+    }
+
+    [Test]
     public async Task SendAsync_UnknownProvider_DoesNotShowBalloon() {
         FakeTray tray = new();
         using TrayNotificationSink sink = new(tray);

@@ -10,7 +10,9 @@
                        Color="@QuotaLevel.ForRemaining(RemainingPercent)"
                        Rounded="true"
                        Size="Size.Medium" />
-    @if (!string.IsNullOrWhiteSpace(ResetText)) {
+    @if (IsFull) {
+        <MudText Typo="Typo.caption" Class="mud-text-secondary">額度充足</MudText>
+    } else if (!string.IsNullOrWhiteSpace(ResetText)) {
         <MudText Typo="Typo.caption" Class="mud-text-secondary">重設：@ResetText</MudText>
     }
 </div>
@@ -24,6 +26,12 @@
 
     [Parameter]
     public string? ResetText { get; set; }
+
+    /// <summary>
+    /// 剩餘額度為 100% 時為 true，改顯示「額度充足」並忽略 <see cref="ResetText" />。
+    /// </summary>
+    [Parameter]
+    public bool IsFull { get; set; }
 
     private string LevelKey => QuotaLevel.ForRemaining(RemainingPercent) switch {
         Color.Success => "healthy",

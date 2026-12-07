@@ -25,15 +25,13 @@ public sealed class JsonAccountCatalogRepository : IAccountCatalogRepository {
     /// <inheritdoc />
     public async Task<IAccountCatalogRepository.Snapshot> LoadAsync(CancellationToken cancellationToken) {
         AtomicJsonFileStore.ReadResult file = await fileStore
-            .ReadAsync(FilePath, cancellationToken)
-            .ConfigureAwait(false);
+            .ReadAsync(FilePath, cancellationToken);
         if (!file.Exists) {
             byte[] emptyCatalog = JsonSerializer.SerializeToUtf8Bytes(new CatalogDocument(1, []), JsonOptions);
             AtomicJsonFileStore.WriteResult write = await fileStore
-                .WriteAsync(FilePath, null, emptyCatalog, IsValidDocument, cancellationToken)
-                .ConfigureAwait(false);
+                .WriteAsync(FilePath, null, emptyCatalog, IsValidDocument, cancellationToken);
             if (write.Conflict) {
-                return await LoadAsync(cancellationToken).ConfigureAwait(false);
+                return await LoadAsync(cancellationToken);
             }
 
             return new IAccountCatalogRepository.Snapshot([], write.Sha256);
@@ -57,8 +55,7 @@ public sealed class JsonAccountCatalogRepository : IAccountCatalogRepository {
 
         byte[] content = JsonSerializer.SerializeToUtf8Bytes(document, JsonOptions);
         AtomicJsonFileStore.WriteResult write = await fileStore
-            .WriteAsync(FilePath, expectedSha256, content, IsValidDocument, cancellationToken)
-            .ConfigureAwait(false);
+            .WriteAsync(FilePath, expectedSha256, content, IsValidDocument, cancellationToken);
         if (!write.Saved) {
             return new IAccountCatalogRepository.SaveResult(false, null, write.Conflict);
         }

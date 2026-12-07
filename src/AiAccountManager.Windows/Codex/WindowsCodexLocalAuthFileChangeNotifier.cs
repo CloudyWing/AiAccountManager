@@ -92,7 +92,7 @@ public sealed class WindowsCodexLocalAuthFileChangeNotifier : ICodexLocalAuthFil
             disposed = true;
         }
 
-        await StopAsync().ConfigureAwait(false);
+        await StopAsync();
         FileChanged = null;
         MonitoringAvailabilityChanged = null;
     }
@@ -255,7 +255,7 @@ public sealed class WindowsCodexLocalAuthFileChangeNotifier : ICodexLocalAuthFil
 
     private async Task NotifyAfterDebounceAsync(CancellationTokenSource cancellation) {
         try {
-            await Task.Delay(DebounceInterval, cancellation.Token).ConfigureAwait(false);
+            await Task.Delay(DebounceInterval, cancellation.Token);
         } catch (OperationCanceledException) when (cancellation.IsCancellationRequested) {
             cancellation.Dispose();
             return;

@@ -73,7 +73,9 @@ public sealed class CodexQuotaScheduler : IDisposable {
         }
 
         stoppingCancellation = new CancellationTokenSource();
-        loopTask = ExecuteLoopAsync(stoppingCancellation.Token);
+        CancellationToken stoppingToken = stoppingCancellation.Token;
+        // 迴圈需在執行緒集區執行，不依賴呼叫端的內容脈絡；否則從 UI 執行緒啟動時，每次續行都排回 Dispatcher。
+        loopTask = Task.Run(() => ExecuteLoopAsync(stoppingToken));
         return Task.CompletedTask;
     }
 
@@ -90,7 +92,7 @@ public sealed class CodexQuotaScheduler : IDisposable {
 
         cancellation.Cancel();
         try {
-            await loopTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await loopTask.WaitAsync(cancellationToken);
         } catch (OperationCanceledException exception) when (loopTask.IsCanceled
             && exception.CancellationToken == cancellation.Token
             && !cancellationToken.IsCancellationRequested) {
@@ -101,8 +103,8 @@ public sealed class CodexQuotaScheduler : IDisposable {
         if (Volatile.Read(ref pauseCount) == 0) {
             try {
                 Task newsTask = resetNews?.RefreshAsync(stoppingToken) ?? Task.CompletedTask;
-                await RefreshCatalogAsync(stoppingToken).ConfigureAwait(false);
-                await newsTask.ConfigureAwait(false);
+                await RefreshCatalogAsync(stoppingToken);
+                await newsTask;
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                 return;
             }
@@ -120,11 +122,11 @@ public sealed class CodexQuotaScheduler : IDisposable {
             using PeriodicTimer timer = new(TimeSpan.FromMinutes(intervalMinutes));
             Task<bool> tick = timer.WaitForNextTickAsync(waitCancellation.Token).AsTask();
             Task<bool> settingsChanged = settingsChanges.Reader.WaitToReadAsync(waitCancellation.Token).AsTask();
-            Task winner = await Task.WhenAny(tick, settingsChanged).ConfigureAwait(false);
+            Task winner = await Task.WhenAny(tick, settingsChanged);
             if (winner == settingsChanged) {
                 waitCancellation.Cancel();
                 try {
-                    _ = await tick.ConfigureAwait(false);
+                    _ = await tick;
                 } catch (OperationCanceledException) when (waitCancellation.IsCancellationRequested) {
                 }
 
@@ -136,14 +138,14 @@ public sealed class CodexQuotaScheduler : IDisposable {
 
             bool hasTick;
             try {
-                hasTick = await tick.ConfigureAwait(false);
+                hasTick = await tick;
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                 return;
             }
 
             waitCancellation.Cancel();
             try {
-                _ = await settingsChanged.ConfigureAwait(false);
+                _ = await settingsChanged;
             } catch (OperationCanceledException) when (waitCancellation.IsCancellationRequested) {
             }
 
@@ -157,8 +159,8 @@ public sealed class CodexQuotaScheduler : IDisposable {
 
             try {
                 Task newsTask = resetNews?.RefreshAsync(stoppingToken) ?? Task.CompletedTask;
-                await RefreshCatalogAsync(stoppingToken).ConfigureAwait(false);
-                await newsTask.ConfigureAwait(false);
+                await RefreshCatalogAsync(stoppingToken);
+                await newsTask;
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                 return;
             }
@@ -178,7 +180,7 @@ public sealed class CodexQuotaScheduler : IDisposable {
     private async Task RefreshCatalogAsync(CancellationToken cancellationToken) {
         IAccountCatalogRepository.Snapshot catalog;
         try {
-            catalog = await catalogRepository.LoadAsync(cancellationToken).ConfigureAwait(false);
+            catalog = await catalogRepository.LoadAsync(cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -191,7 +193,7 @@ public sealed class CodexQuotaScheduler : IDisposable {
             }
 
             try {
-                _ = await quotaService.RefreshAsync(profile.AccountId, cancellationToken).ConfigureAwait(false);
+                _ = await quotaService.RefreshAsync(profile.AccountId, cancellationToken);
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 throw;
             } catch (OperationCanceledException) {

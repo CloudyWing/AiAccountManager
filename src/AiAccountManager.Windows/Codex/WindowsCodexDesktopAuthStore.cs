@@ -25,8 +25,7 @@ public sealed class WindowsCodexDesktopAuthStore : ICodexDesktopAuthStore {
 
     /// <inheritdoc />
     public async Task<ICodexDesktopAuthStore.ReadResult> ReadAsync(CancellationToken cancellationToken) {
-        (CodexLocalAuthReadResult result, byte[]? content) = await reader.ReadWithContentAsync(cancellationToken)
-            .ConfigureAwait(false);
+        (CodexLocalAuthReadResult result, byte[]? content) = await reader.ReadWithContentAsync(cancellationToken);
         return new(result.Status, content, result.Identity);
     }
 
@@ -60,8 +59,8 @@ public sealed class WindowsCodexDesktopAuthStore : ICodexDesktopAuthStore {
                 4096,
                 FileOptions.WriteThrough | FileOptions.Asynchronous
             )) {
-                await stream.WriteAsync(content, cancellationToken).ConfigureAwait(false);
-                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                await stream.WriteAsync(content, cancellationToken);
+                await stream.FlushAsync(cancellationToken);
             }
 
             if (File.Exists(authFilePath)) {

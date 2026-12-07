@@ -54,7 +54,9 @@ public sealed class ClaudeQuotaScheduler : IDisposable {
         }
 
         stoppingCancellation = new CancellationTokenSource();
-        loopTask = ExecuteLoopAsync(stoppingCancellation.Token);
+        CancellationToken stoppingToken = stoppingCancellation.Token;
+        // 迴圈需在執行緒集區執行，不依賴呼叫端的內容脈絡；否則從 UI 執行緒啟動時，每次續行都排回 Dispatcher。
+        loopTask = Task.Run(() => ExecuteLoopAsync(stoppingToken));
         return Task.CompletedTask;
     }
 
@@ -70,7 +72,7 @@ public sealed class ClaudeQuotaScheduler : IDisposable {
 
         cancellation.Cancel();
         try {
-            await loopTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await loopTask.WaitAsync(cancellationToken);
         } catch (OperationCanceledException exception) when (loopTask.IsCanceled
             && exception.CancellationToken == cancellation.Token
             && !cancellationToken.IsCancellationRequested) {
@@ -87,7 +89,7 @@ public sealed class ClaudeQuotaScheduler : IDisposable {
 
     private async Task ExecuteLoopAsync(CancellationToken stoppingToken) {
         try {
-            await RefreshProfilesAsync(stoppingToken).ConfigureAwait(false);
+            await RefreshProfilesAsync(stoppingToken);
         } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
             return;
         }
@@ -104,11 +106,11 @@ public sealed class ClaudeQuotaScheduler : IDisposable {
             using PeriodicTimer timer = new(TimeSpan.FromMinutes(intervalMinutes));
             Task<bool> tick = timer.WaitForNextTickAsync(waitCancellation.Token).AsTask();
             Task<bool> settingsChanged = settingsChanges.Reader.WaitToReadAsync(waitCancellation.Token).AsTask();
-            Task winner = await Task.WhenAny(tick, settingsChanged).ConfigureAwait(false);
+            Task winner = await Task.WhenAny(tick, settingsChanged);
             if (winner == settingsChanged) {
                 waitCancellation.Cancel();
                 try {
-                    _ = await tick.ConfigureAwait(false);
+                    _ = await tick;
                 } catch (OperationCanceledException) when (waitCancellation.IsCancellationRequested) {
                 }
 
@@ -120,14 +122,14 @@ public sealed class ClaudeQuotaScheduler : IDisposable {
 
             bool hasTick;
             try {
-                hasTick = await tick.ConfigureAwait(false);
+                hasTick = await tick;
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                 return;
             }
 
             waitCancellation.Cancel();
             try {
-                _ = await settingsChanged.ConfigureAwait(false);
+                _ = await settingsChanged;
             } catch (OperationCanceledException) when (waitCancellation.IsCancellationRequested) {
             }
 
@@ -136,7 +138,7 @@ public sealed class ClaudeQuotaScheduler : IDisposable {
             }
 
             try {
-                await RefreshProfilesAsync(stoppingToken).ConfigureAwait(false);
+                await RefreshProfilesAsync(stoppingToken);
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                 return;
             }
@@ -146,7 +148,7 @@ public sealed class ClaudeQuotaScheduler : IDisposable {
     private async Task RefreshProfilesAsync(CancellationToken cancellationToken) {
         IClaudeAccountRepository.Snapshot catalog;
         try {
-            catalog = await accountRepository.LoadProfilesAsync(cancellationToken).ConfigureAwait(false);
+            catalog = await accountRepository.LoadProfilesAsync(cancellationToken);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -155,7 +157,7 @@ public sealed class ClaudeQuotaScheduler : IDisposable {
 
         foreach (ClaudeAccountProfile profile in catalog.Profiles) {
             try {
-                _ = await quotaService.RefreshAsync(profile.ProfileId, cancellationToken).ConfigureAwait(false);
+                _ = await quotaService.RefreshAsync(profile.ProfileId, cancellationToken);
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 throw;
             } catch (OperationCanceledException) {

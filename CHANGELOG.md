@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.5.0 (2026-12-07)
+
+### New Features
+
+- 新增 Antigravity 額度顯示。透過本機 agy CLI 的 `agy usage --json` 取得目前登入帳號各模型群組的 5 小時與每週額度，提供 Antigravity 頁面、導覽項目與儀表板卡片，並納入既有的排程刷新與額度偏低通知。
+- Antigravity 剩餘 100% 的視窗顯示「額度充足」，其餘視窗顯示重設時間；剩餘未滿 100% 時顯示值最多為 99%。重設時間無法解析時顯示「重設：未知」。
+- 找不到 agy CLI 或查詢失敗且沒有保存的額度時，顯示「未知」與原因，不顯示 0%。已有保存的額度時保留顯示，並依退避時間重試。
+- Antigravity 額度保存失敗或發生衝突時，提示會持續顯示，直到保存檔內容變動為止。
+- Antigravity 額度需另行安裝並登入 agy CLI，agy 不隨產品封裝。
+
+### Refactoring
+
+- 應用程式專案的非同步呼叫不再指定 `ConfigureAwait(false)`。背景排程與 Codex app-server 的讀取迴圈改在執行緒集區執行，Codex 身分讀取取得鎖定時也切換到執行緒集區，使從畫面啟動的工作不會在視窗關閉後卡住程式結束。
+
+### Tests
+
+- 新增 Antigravity 額度的單元、元件與 UI 測試，涵蓋 agy 輸出解析、逾時時只終止 agy 與其子程序、額度保存與通知。
+- 修正 UI 測試附加剛啟動的程式時偶發失敗。附加失敗時改為 10 秒內重試，仍失敗時結束程式並清理資料目錄，不再使後續 UI 測試全部略過。
+
+### Documentation
+
+- README 補充 Antigravity 額度功能、agy CLI 的安裝需求，以及 UI 測試會執行 `agy usage` 查詢額度。
+
 ## v0.4.1 (2026-12-04)
 
 ### Bug Fixes

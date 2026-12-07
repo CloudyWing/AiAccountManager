@@ -74,18 +74,18 @@ public sealed class UpdateService {
     /// <param name="cancellationToken">取消作業的權杖。</param>
     /// <returns>檢查後的更新狀態。</returns>
     public async Task<UpdateServiceState> CheckAsync(CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await operationGate.WaitAsync(cancellationToken);
         try {
             Uri feedUri;
             try {
-                feedUri = await ReadFeedAsync(cancellationToken).ConfigureAwait(false);
+                feedUri = await ReadFeedAsync(cancellationToken);
             } catch (InvalidDataException) {
                 return state;
             }
             Interlocked.Exchange(ref checkedFeedVersion, settingsService?.UpdateFeedVersion ?? 0);
             SetState(new UpdateServiceState(UpdateStatus.Checking, null, 0, "正在檢查更新。", feedUri.AbsoluteUri));
             try {
-                UpdateCheckResult result = await updateAdapter.CheckAsync(feedUri, cancellationToken).ConfigureAwait(false);
+                UpdateCheckResult result = await updateAdapter.CheckAsync(feedUri, cancellationToken);
                 downloadedFeedUri = null;
                 if (!IsFeedVersionCurrent) {
                     return State;
@@ -110,11 +110,11 @@ public sealed class UpdateService {
     /// <param name="cancellationToken">取消作業的權杖。</param>
     /// <returns>下載後的更新狀態。</returns>
     public async Task<UpdateServiceState> DownloadAsync(CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await operationGate.WaitAsync(cancellationToken);
         try {
             Uri feedUri;
             try {
-                feedUri = await ReadFeedAsync(cancellationToken).ConfigureAwait(false);
+                feedUri = await ReadFeedAsync(cancellationToken);
             } catch (InvalidDataException) {
                 return state;
             }
@@ -132,7 +132,7 @@ public sealed class UpdateService {
                 });
             });
             try {
-                await updateAdapter.DownloadAsync(feedUri, progress, cancellationToken).ConfigureAwait(false);
+                await updateAdapter.DownloadAsync(feedUri, progress, cancellationToken);
                 if (!IsFeedVersionCurrent) {
                     downloadedFeedUri = null;
                     return State;
@@ -161,11 +161,11 @@ public sealed class UpdateService {
     /// <param name="cancellationToken">取消作業的權杖。</param>
     /// <returns>套用要求後的更新狀態。</returns>
     public async Task<UpdateServiceState> ApplyAsync(CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await operationGate.WaitAsync(cancellationToken);
         try {
             Uri feedUri;
             try {
-                feedUri = await ReadFeedAsync(cancellationToken).ConfigureAwait(false);
+                feedUri = await ReadFeedAsync(cancellationToken);
             } catch (InvalidDataException) {
                 return state;
             }
@@ -180,12 +180,11 @@ public sealed class UpdateService {
             bool handoffStarted = false;
             try {
                 await using IAsyncDisposable updateLease = await operationCoordinator
-                    .EnterUpdateApplyAsync(applyWait.Token)
-                    .ConfigureAwait(false);
+                    .EnterUpdateApplyAsync(applyWait.Token);
                 applyWait.Token.ThrowIfCancellationRequested();
                 using (IDisposable? feedLease = feedCoordinator is null
                     ? null
-                    : await feedCoordinator.EnterAsync(applyWait.Token).ConfigureAwait(false)) {
+                    : await feedCoordinator.EnterAsync(applyWait.Token)) {
                     applyWait.Token.ThrowIfCancellationRequested();
                     if (!IsFeedVersionCurrent || state.Status != UpdateStatus.ReadyToApply
                         || !string.Equals(downloadedFeedUri, feedUri.AbsoluteUri, StringComparison.Ordinal)
@@ -197,13 +196,13 @@ public sealed class UpdateService {
                     handoffStarted = feedCoordinator is not null;
                 }
                 SetState(state with { Status = UpdateStatus.Applying, Message = "正在安全套用更新並重新啟動。" });
-                await updateAdapter.ApplyAndRestartAsync(feedUri, applyWait.Token).ConfigureAwait(false);
+                await updateAdapter.ApplyAndRestartAsync(feedUri, applyWait.Token);
                 handoffStarted = false;
                 downloadedFeedUri = null;
                 return SetState(state with { Status = UpdateStatus.Applied, Message = "正在套用更新，應用程式即將重新啟動。" });
             } catch (OperationCanceledException) when (applyWait.IsCancellationRequested) {
                 if (handoffStarted) {
-                    await feedCoordinator!.CancelApplyAsync().ConfigureAwait(false);
+                    await feedCoordinator!.CancelApplyAsync();
                 }
                 downloadedFeedUri = null;
                 return SetState(new UpdateServiceState(
@@ -217,7 +216,7 @@ public sealed class UpdateService {
                 ));
             } catch (Exception) {
                 if (handoffStarted) {
-                    await feedCoordinator!.CancelApplyAsync().ConfigureAwait(false);
+                    await feedCoordinator!.CancelApplyAsync();
                 }
                 downloadedFeedUri = null;
                 return SetState(new UpdateServiceState(UpdateStatus.Error, null, 0, "無法安全套用更新；目前資料已保留。", feedUri.AbsoluteUri));
@@ -228,7 +227,7 @@ public sealed class UpdateService {
     }
 
     private async Task<Uri> ReadFeedAsync(CancellationToken cancellationToken) {
-        ISettingsRepository.Snapshot settings = await settingsRepository.LoadAsync(cancellationToken).ConfigureAwait(false);
+        ISettingsRepository.Snapshot settings = await settingsRepository.LoadAsync(cancellationToken);
         try {
             return UpdateFeedResolver.Resolve(settings.Settings.UpdateFeedUrl);
         } catch (InvalidDataException) {
