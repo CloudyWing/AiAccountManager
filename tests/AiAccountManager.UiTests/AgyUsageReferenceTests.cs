@@ -12,9 +12,16 @@ namespace CloudyWing.AiAccountManager.UiTests;
 /// </summary>
 [TestFixture]
 public sealed class AgyUsageReferenceTests {
-    private const int SleepSeconds = 30;
+    // 子程序與對照程序的存活時間，須長於下列逾時加上逾時後的檢查時間，檢查時它們才仍在執行。
+    private const int SleepSeconds = 120;
     private const string ChildScriptName = "child.ps1";
     private const string MiddleScriptName = "middle.ps1";
+
+    // 受測的逾時須容納 PowerShell 子程序冷啟動並寫出識別碼的時間，CI runner 上的冷啟動可能長達數秒以上。
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(30);
+
+    // 只需長於 agy.cmd 本身的執行時間（以 start /b 啟動子程序後立即結束），結果才由之後的讀取逾時決定。
+    private static readonly TimeSpan OuterProcessTimeout = TimeSpan.FromSeconds(90);
 
     private string workPath = null!;
     private Process? bystander;
@@ -25,7 +32,7 @@ public sealed class AgyUsageReferenceTests {
         Directory.CreateDirectory(workPath);
         File.WriteAllText(
             Path.Combine(workPath, ChildScriptName),
-            """
+            $$"""
             param([string]$PidPath, [int]$ParentId = 0, [string]$OrphanPath = '')
             $self = Get-Process -Id $PID
             Set-Content -Path $PidPath -Value "$PID,$($self.StartTime.ToUniversalTime().Ticks)"
@@ -35,7 +42,7 @@ public sealed class AgyUsageReferenceTests {
                 Set-Content -Path $OrphanPath -Value 'ok'
             }
 
-            Start-Sleep -Seconds 30
+            Start-Sleep -Seconds {{SleepSeconds}}
             """,
             new UTF8Encoding(false)
         );
@@ -103,8 +110,8 @@ public sealed class AgyUsageReferenceTests {
 
         bool succeeded = AgyUsageReference.TryRun(
             script,
-            TimeSpan.FromSeconds(30),
-            TimeSpan.FromSeconds(6),
+            OuterProcessTimeout,
+            StartupTimeout,
             out string output,
             out string failure
         );
@@ -133,8 +140,8 @@ public sealed class AgyUsageReferenceTests {
 
         bool succeeded = AgyUsageReference.TryRun(
             script,
-            TimeSpan.FromSeconds(30),
-            TimeSpan.FromSeconds(12),
+            OuterProcessTimeout,
+            StartupTimeout,
             out string output,
             out string failure
         );
@@ -161,8 +168,8 @@ public sealed class AgyUsageReferenceTests {
 
         bool succeeded = AgyUsageReference.TryRun(
             script,
-            TimeSpan.FromSeconds(6),
-            TimeSpan.FromSeconds(6),
+            StartupTimeout,
+            StartupTimeout,
             out string output,
             out string failure
         );
