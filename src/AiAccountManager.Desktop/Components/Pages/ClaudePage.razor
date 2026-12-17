@@ -3,6 +3,7 @@
 @using CloudyWing.AiAccountManager.Desktop.Components.Claude
 @implements IAsyncDisposable
 @inject ClaudeAccountService Accounts
+@inject ClaudeAddAccountService AddAccounts
 @inject ClaudeDesktopSwitchService Switches
 @inject ClaudeQuotaService Quotas
 @inject SettingsService SettingsState
@@ -67,7 +68,7 @@
                         </MudButton>
                     </div>
                 </div>
-                <MudText Typo="Typo.body2">@(pageState.CurrentIdentity.Message ?? IdentityStatusMessage(pageState.CurrentIdentity.Status))</MudText>
+                <MudText Typo="Typo.body2">@IdentityMessage</MudText>
                 <details class="identity-banner-details">
                     <summary>辨識明細</summary>
                     <dl class="account-detail-list">
@@ -131,7 +132,7 @@
             <MudPaper Elevation="0" Outlined="true" Class="content-card empty-state">
                 <MudText Typo="Typo.h6">尚未保存 Claude Desktop 帳號</MudText>
                 <MudText Typo="Typo.body2" Class="mud-text-secondary">
-                    請先在 Claude Desktop 登入，再保存目前帳號。
+                    按下方「新增帳號」加入第一個帳號；Claude Desktop 已登入要保存的帳號時，可按「保存目前帳號」。
                 </MudText>
             </MudPaper>
         } else {
@@ -184,30 +185,51 @@
         }
 
         <MudPaper Elevation="0" Outlined="true" Class="content-card add-account-card">
-            <MudText Typo="Typo.h6">保存目前 Desktop 帳號</MudText>
+            <MudText Typo="Typo.h6">新增帳號</MudText>
             <MudText Typo="Typo.body2" Class="mud-text-secondary">
-                在 Claude Desktop 登入要加入的帳號並正常結束程式，再保存目前帳號。
+                加入另一個 Claude 帳號，或重新登入已失效的帳號。
             </MudText>
             <MudTextField T="string"
                           Label="帳號別名（選填）"
                           Value="@newAlias"
                           ValueChanged="SetNewAlias"
-                          Disabled="@(!CanCaptureCurrentProfile)" />
+                          Disabled="@(!CanStartAddAccount)" />
             <div>
                 <MudButton Color="Color.Primary"
                            Variant="Variant.Filled"
                            StartIcon="@Icons.Material.Filled.Add"
-                           Disabled="@(!CanCaptureCurrentProfile)"
-                           OnClick="CaptureCurrentProfileAsync">
-                    @(isBusy && activeAction == PageAction.Capture ? "正在保存…" : "保存目前 Desktop 帳號")
+                           Disabled="@(!CanStartAddAccount)"
+                           OnClick="StartAddAccountAsync">
+                    @(isBusy && activeAction == PageAction.StartAddAccount ? "正在準備…" : "新增帳號")
+                </MudButton>
+                <MudButton Variant="Variant.Text"
+                           Disabled="@(!CanSaveCurrentAccount)"
+                           OnClick="SaveCurrentAccountAsync">
+                    @(isBusy && activeAction == PageAction.SaveCurrentAccount ? "正在保存目前帳號…" : "保存目前帳號")
                 </MudButton>
             </div>
-            @if (!CanCaptureCurrentProfile && !string.IsNullOrWhiteSpace(CaptureDisabledReason)) {
-                <MudText Typo="Typo.caption" Class="mud-text-secondary">@CaptureDisabledReason</MudText>
+            @if (!CanStartAddAccount && !string.IsNullOrWhiteSpace(AddAccountDisabledReason)) {
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">@AddAccountDisabledReason</MudText>
+            }
+            @if (!string.IsNullOrWhiteSpace(SaveCurrentDisabledReason)) {
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">@SaveCurrentDisabledReason</MudText>
             }
         </MudPaper>
     }
 </MudStack>
+
+<ClaudeAddAccountDialog Visible="@IsAddAccountDialogVisible"
+                        Mode="@AddDialogMode"
+                        ConfirmMessage="@addConfirmMessage"
+                        ProgressMessage="@AddAccountProgressMessage"
+                        StatusMessage="@addStatusMessage"
+                        StatusSeverity="@addStatusSeverity"
+                        IsSubmitting="@(isBusy && activeAction is PageAction.CompleteAddAccount or PageAction.CancelAddAccount)"
+                        IsCompleting="@(isBusy && activeAction == PageAction.CompleteAddAccount)"
+                        IsCancelling="@(isBusy && activeAction == PageAction.CancelAddAccount)"
+                        OnConfirmRelogin="ConfirmReloginAsync"
+                        OnComplete="CompleteAddAccountAsync"
+                        OnCancel="CancelAddAccountAsync" />
 
 <ClaudeRemoveAccountDialog Visible="@(removingProfile is not null)"
                            VisibleChanged="SetRemoveDialogVisible"
@@ -264,6 +286,10 @@
     private bool hasLoadedPage;
     private bool entryRefreshStarted;
     private bool isSwitchDialogVisible;
+    private bool isReloginConfirmation;
+    private string? addConfirmMessage;
+    private string? addStatusMessage;
+    private Severity addStatusSeverity = Severity.Info;
     private bool switchActionBlocked;
     private int disposed;
 
@@ -272,8 +298,34 @@
 
     private bool IsCleanupPending => pageState?.CleanupPending == true;
 
+    private bool IsAddAccountInProgress => pageState?.AddAccountInProgress == true;
+
+    private bool IsAddAccountDialogVisible => ClaudeAddAccountDialog.IsVisibleFor(
+        pageState?.AddAccountSession,
+        isReloginConfirmation,
+        isBusy && activeAction == PageAction.StartAddAccount
+    );
+
+    private ClaudeAddAccountDialog.DialogMode AddDialogMode => ClaudeAddAccountDialog.ResolveMode(
+        pageState?.AddAccountSession,
+        isBusy && activeAction is PageAction.StartAddAccount or PageAction.CompleteAddAccount or PageAction.CancelAddAccount
+    );
+
+    private string? AddAccountProgressMessage => activeAction switch {
+        PageAction.CompleteAddAccount => "正在保存帳號並重新開啟 Claude Desktop。",
+        PageAction.CancelAddAccount => "正在關閉 Claude Desktop 並還原清除前的登入資料。",
+        _ => "正在關閉 Claude Desktop 並清除登入資料。"
+    };
+
+    private string IdentityMessage => IsAddAccountInProgress
+        ? "新增帳號進行中，完成或取消後會更新目前身分。"
+        : pageState?.CurrentIdentity.Message ?? IdentityStatusMessage(pageState?.CurrentIdentity.Status ?? ClaudeAccountService.IdentityStatus.Unknown);
+
     private string ActiveActionText => activeAction switch {
-        PageAction.Capture => "正在保存目前 Claude Desktop 帳號。",
+        PageAction.StartAddAccount => "正在關閉 Claude Desktop 並清除登入資料。",
+        PageAction.CompleteAddAccount => "正在保存帳號並重新開啟 Claude Desktop。",
+        PageAction.CancelAddAccount => "正在關閉 Claude Desktop 並還原清除前的登入資料。",
+        PageAction.SaveCurrentAccount => "正在關閉 Claude Desktop 並保存目前帳號。",
         PageAction.RefreshQuota => "正在查詢所選已保存帳號的 Claude 額度。",
         PageAction.PreviewSwitch => "正在檢查切換來源、目標與 Session 覆蓋範圍。",
         PageAction.Switch => SwitchProgressMessage,
@@ -327,6 +379,7 @@
     protected override async Task OnInitializedAsync() {
         pageLifetimeToken = pageLifetimeCancellation.Token;
         Quotas.StateChanged += OnQuotaStateChanged;
+        AddAccounts.StateChanged += OnAddAccountStateChanged;
         ClaudeAccountService.PageState cached = Accounts.CurrentPageState;
         if (cached.Profiles.Count > 0 || cached.CurrentIdentity.Status != ClaudeAccountService.IdentityStatus.Unknown
             || cached.ProcessStatus != IClaudeDesktopProcessController.ProcessStatus.Unknown || cached.PendingTransaction is not null) {
@@ -395,6 +448,7 @@
     public ValueTask DisposeAsync() {
         if (Interlocked.Exchange(ref disposed, 1) == 0) {
             Quotas.StateChanged -= OnQuotaStateChanged;
+            AddAccounts.StateChanged -= OnAddAccountStateChanged;
             pageLifetimeCancellation.Cancel();
             pageLifetimeCancellation.Dispose();
         }
@@ -460,24 +514,160 @@
         return Task.CompletedTask;
     }
 
-    private async Task CaptureCurrentProfileAsync() {
-        if (!CanCaptureCurrentProfile) {
+    private async Task StartAddAccountAsync() {
+        await StartAddAccountCoreAsync(false);
+    }
+
+    private async Task ConfirmReloginAsync() {
+        await StartAddAccountCoreAsync(true);
+    }
+
+    private async Task StartAddAccountCoreAsync(bool reloginConfirmed) {
+        if (!reloginConfirmed && !CanStartAddAccount) {
             return;
         }
 
-        await RunPageActionAsync(PageAction.Capture, async () => {
-            ClaudeAccountService.CaptureResult result = await Accounts.CaptureCurrentProfileAsync(
+        addStatusMessage = null;
+        await RunPageActionAsync(PageAction.StartAddAccount, async () => {
+            ClaudeAddAccountService.StartResult result = await AddAccounts.StartAsync(
                 newAlias,
+                reloginConfirmed,
                 pageLifetimeToken
             );
-            bool succeeded = result.Outcome == ClaudeAccountService.CaptureOutcome.Saved;
-            operationMessage = result.Message;
-            operationSeverity = succeeded ? Severity.Success : Severity.Error;
-            if (succeeded) {
-                newAlias = null;
+            switch (result.Outcome) {
+                case ClaudeAddAccountService.StartOutcome.ConfirmationRequired:
+                    isReloginConfirmation = true;
+                    addConfirmMessage = result.Message;
+                    return;
+                case ClaudeAddAccountService.StartOutcome.Started:
+                    isReloginConfirmation = false;
+                    addConfirmMessage = null;
+                    newAlias = null;
+                    if (!string.IsNullOrWhiteSpace(result.Message)) {
+                        addStatusMessage = result.Message;
+                        addStatusSeverity = Severity.Warning;
+                    }
+                    break;
+                default:
+                    isReloginConfirmation = false;
+                    addConfirmMessage = null;
+                    operationMessage = result.Message;
+                    operationSeverity = Severity.Error;
+                    break;
             }
 
             await ReloadPageStateAsync();
+        });
+    }
+
+    private async Task CompleteAddAccountAsync() {
+        if (isBusy || pageState?.AddAccountSession is null) {
+            return;
+        }
+
+        addStatusMessage = null;
+        await RunPageActionAsync(PageAction.CompleteAddAccount, async () => {
+            ClaudeAddAccountService.CompleteResult result = await AddAccounts.CompleteAsync(pageLifetimeToken);
+            switch (result.Outcome) {
+                case ClaudeAddAccountService.CompleteOutcome.Saved:
+                case ClaudeAddAccountService.CompleteOutcome.SavedLaunchFailed:
+                    addStatusMessage = null;
+                    operationMessage = result.Message;
+                    operationSeverity = result.Outcome == ClaudeAddAccountService.CompleteOutcome.Saved
+                        ? Severity.Success
+                        : Severity.Warning;
+                    break;
+                default:
+                    addStatusMessage = result.Message;
+                    addStatusSeverity = result.Outcome is ClaudeAddAccountService.CompleteOutcome.SignInIncomplete
+                        or ClaudeAddAccountService.CompleteOutcome.SavedNotRecorded
+                        ? Severity.Warning
+                        : Severity.Error;
+                    break;
+            }
+
+            await ReloadPageStateAsync();
+        });
+    }
+
+    private async Task CancelAddAccountAsync() {
+        if (isBusy) {
+            return;
+        }
+
+        if (pageState?.AddAccountSession is null) {
+            isReloginConfirmation = false;
+            addConfirmMessage = null;
+            return;
+        }
+
+        addStatusMessage = null;
+        await RunPageActionAsync(PageAction.CancelAddAccount, async () => {
+            ClaudeAddAccountService.CancelResult result = await AddAccounts.CancelAsync(pageLifetimeToken);
+            switch (result.Outcome) {
+                case ClaudeAddAccountService.CancelOutcome.RestoredOriginal:
+                case ClaudeAddAccountService.CancelOutcome.RestoredPrevious:
+                case ClaudeAddAccountService.CancelOutcome.RestoredUnverified:
+                    addStatusMessage = null;
+                    operationMessage = result.Message;
+                    operationSeverity = result.Outcome == ClaudeAddAccountService.CancelOutcome.RestoredUnverified
+                        ? Severity.Warning
+                        : Severity.Success;
+                    break;
+                default:
+                    addStatusMessage = result.Message;
+                    addStatusSeverity = result.Outcome is ClaudeAddAccountService.CancelOutcome.DesktopStillRunning
+                        or ClaudeAddAccountService.CancelOutcome.RestoredNotRecorded
+                        ? Severity.Warning
+                        : Severity.Error;
+                    break;
+            }
+
+            await ReloadPageStateAsync();
+        });
+    }
+
+    private async Task SaveCurrentAccountAsync() {
+        if (!CanSaveCurrentAccount) {
+            return;
+        }
+
+        await RunPageActionAsync(PageAction.SaveCurrentAccount, async () => {
+            ClaudeAddAccountService.SaveCurrentResult result = await AddAccounts.SaveCurrentAsync(
+                newAlias,
+                pageLifetimeToken
+            );
+            operationMessage = result.Message;
+            switch (result.Outcome) {
+                case ClaudeAddAccountService.SaveCurrentOutcome.Saved:
+                    newAlias = null;
+                    operationSeverity = Severity.Success;
+                    break;
+                case ClaudeAddAccountService.SaveCurrentOutcome.SavedLaunchFailed:
+                    newAlias = null;
+                    operationSeverity = Severity.Warning;
+                    break;
+                default:
+                    operationSeverity = Severity.Error;
+                    break;
+            }
+
+            await ReloadPageStateAsync();
+        });
+    }
+
+    private void OnAddAccountStateChanged(object? sender, EventArgs e) {
+        if (Volatile.Read(ref disposed) != 0) {
+            return;
+        }
+
+        _ = InvokeAsync(() => {
+            if (Volatile.Read(ref disposed) != 0 || isBusy || !hasLoadedPage) {
+                return;
+            }
+
+            pageState = Accounts.CurrentPageState;
+            StateHasChanged();
         });
     }
 
@@ -583,7 +773,9 @@
         } catch (OperationCanceledException) when (pageLifetimeCancellation.IsCancellationRequested) {
         } catch (Exception) {
             operationMessage = action switch {
-                PageAction.Capture => "無法保存目前 Claude Desktop 帳號，請確認本機身分後重試。",
+                PageAction.StartAddAccount or PageAction.CompleteAddAccount or PageAction.CancelAddAccount
+                    => "無法完成新增帳號作業，請重新載入後再試。",
+                PageAction.SaveCurrentAccount => "無法保存目前帳號，請重新載入後再試。",
                 PageAction.RefreshQuota => "無法查詢此 Claude 帳號的額度，請稍後再試。",
                 PageAction.PreviewSwitch => "無法預覽帳號切換，請重新載入後再試。",
                 PageAction.Switch => "切換作業未完成。請確認目前狀態，必要時使用復原入口。",
@@ -592,6 +784,14 @@
                 _ => "Claude 操作失敗，請重新載入後再試。"
             };
             operationSeverity = Severity.Error;
+            if (action is PageAction.StartAddAccount or PageAction.CompleteAddAccount or PageAction.CancelAddAccount) {
+                isReloginConfirmation = false;
+                try {
+                    await ReloadPageStateAsync();
+                } catch (Exception) {
+                }
+            }
+
             if (action is PageAction.Switch or PageAction.Recover) {
                 switchActionBlocked = action == PageAction.Switch;
                 switchStatusMessage = operationMessage;
@@ -849,6 +1049,7 @@
         ClaudeAccountService.CurrentIdentity? identity = pageState?.CurrentIdentity;
         return hasLoadedPage && !IsRecoveryRequired
             && !IsCleanupPending
+            && !IsAddAccountInProgress
             && profile.Status == ClaudeAccountProfile.VerificationStatus.Verified
             && identity is { Status: ClaudeAccountService.IdentityStatus.Verified, MatchedProfile: not null }
             && identity.MatchedProfile.ProfileId is Guid currentProfileId
@@ -856,6 +1057,10 @@
     }
 
     private string? SwitchDisabledReason(ClaudeAccountProfile profile) {
+        if (IsAddAccountInProgress) {
+            return "新增帳號進行中，完成或取消後才能切換帳號。";
+        }
+
         if (IsRecoveryRequired) {
             return "請先完成待復原的切換，才能開始新切換。";
         }
@@ -866,7 +1071,7 @@
 
         if (profile.Status != ClaudeAccountProfile.VerificationStatus.Verified) {
             return profile.Status == ClaudeAccountProfile.VerificationStatus.ReauthenticationRequired
-                ? "此帳號需要重新驗證，請在 Claude Desktop 登入後重新保存。"
+                ? "此帳號需要重新驗證，請用「新增帳號」重新登入此帳號。"
                 : "此帳號尚未通過驗證，無法作為切換目標。";
         }
 
@@ -886,38 +1091,42 @@
         return null;
     }
 
-    private bool CanCaptureCurrentProfile => hasLoadedPage && !isBusy
+    private bool CanStartAddAccount => hasLoadedPage && !isBusy
         && !IsRecoveryRequired
-        && pageState?.ProcessStatus == IClaudeDesktopProcessController.ProcessStatus.NotRunning
-        && pageState?.CurrentIdentity.Status is ClaudeAccountService.IdentityStatus.Unknown or ClaudeAccountService.IdentityStatus.Verified;
+        && !IsCleanupPending
+        && !IsAddAccountInProgress
+        && pageState?.CurrentIdentity.Status is not (ClaudeAccountService.IdentityStatus.UnsupportedInstallation
+            or ClaudeAccountService.IdentityStatus.AmbiguousInstallation);
 
-    private string? CaptureDisabledReason {
+    private bool CanSaveCurrentAccount => CanStartAddAccount
+        && pageState?.CurrentIdentity.Status == ClaudeAccountService.IdentityStatus.Verified;
+
+    private string? AddAccountDisabledReason {
         get {
             if (isBusy) {
-                return "請等目前作業完成後再保存帳號。";
+                return "請等目前作業完成後再新增帳號。";
             }
 
             if (IsRecoveryRequired) {
-                return "請先完成待復原的切換，才能保存帳號。";
+                return "請先完成待復原的切換，才能新增帳號。";
             }
 
-            if (pageState?.ProcessStatus == IClaudeDesktopProcessController.ProcessStatus.Running) {
-                return "請先正常結束 Claude Desktop，再保存目前帳號。";
-            }
-
-            if (pageState?.ProcessStatus != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
-                return "目前無法確認 Claude Desktop 已停止，暫時不能保存帳號。";
+            if (IsCleanupPending) {
+                return "請先重試清理暫存資料，才能新增帳號。";
             }
 
             return pageState?.CurrentIdentity.Status switch {
-                ClaudeAccountService.IdentityStatus.ReauthenticationRequired => "請先在 Claude Desktop 重新登入，再重新讀取身分。",
-                ClaudeAccountService.IdentityStatus.Mismatch => "身分資料不一致，為避免保存錯誤帳號，已停用此操作。",
-                ClaudeAccountService.IdentityStatus.UnsupportedInstallation => "目前 Claude Desktop 安裝不受支援，無法保存帳號。",
-                ClaudeAccountService.IdentityStatus.AmbiguousInstallation => "目前找到多個安裝位置，無法安全保存帳號。",
+                ClaudeAccountService.IdentityStatus.UnsupportedInstallation => "目前 Claude Desktop 安裝不受支援，無法新增帳號。",
+                ClaudeAccountService.IdentityStatus.AmbiguousInstallation => "目前找到多個安裝位置，無法安全新增帳號。",
                 _ => null
             };
         }
     }
+
+    private string? SaveCurrentDisabledReason => CanStartAddAccount
+        && pageState?.CurrentIdentity.Status != ClaudeAccountService.IdentityStatus.Verified
+            ? "Claude Desktop 目前的帳號驗證通過後，才能保存目前帳號。"
+            : null;
 
     private static string SwitchResultMessage(ClaudeDesktopSwitchService.SwitchOutcome outcome, bool isRecovery) {
         return (outcome, isRecovery) switch {
@@ -948,11 +1157,14 @@
         operationSeverity = Severity.Info;
     }
 
-    private bool CanEditCatalog => hasLoadedPage && !isBusy && !IsRecoveryRequired && !IsCleanupPending;
+    private bool CanEditCatalog => hasLoadedPage && !isBusy && !IsRecoveryRequired && !IsCleanupPending
+        && !IsAddAccountInProgress;
 
-    private string? CatalogDisabledReason => IsRecoveryRequired || IsCleanupPending
-        ? "有尚未完成的帳號切換，完成復原或清理前無法變更帳號清單。"
-        : null;
+    private string? CatalogDisabledReason => IsAddAccountInProgress
+        ? "新增帳號進行中，完成或取消後才能變更帳號清單。"
+        : IsRecoveryRequired || IsCleanupPending
+            ? "有尚未完成的帳號切換，完成復原或清理前無法變更帳號清單。"
+            : null;
 
     private async Task UpdateAliasAsync(ClaudeAccountProfile profile, string? alias) {
         await RunCatalogActionAsync(() => Accounts.UpdateAliasAsync(
@@ -1046,7 +1258,10 @@
     private enum PageAction {
         None,
         Reload,
-        Capture,
+        StartAddAccount,
+        CompleteAddAccount,
+        CancelAddAccount,
+        SaveCurrentAccount,
         RefreshQuota,
         PreviewSwitch,
         Switch,

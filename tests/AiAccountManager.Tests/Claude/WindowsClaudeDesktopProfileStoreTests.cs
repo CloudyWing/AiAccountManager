@@ -32,6 +32,148 @@ public sealed class WindowsClaudeDesktopProfileStoreTests {
     }
 
     [Test]
+    public async Task PrepareClearAuthAsync_ApplyRemovesAuthKeysAndCookieFiles() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        Guid transactionId = Guid.NewGuid();
+
+        await store.PrepareClearAuthAsync(workspace.Installation, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+
+        JsonObject config = JsonNode.Parse(File.ReadAllText(Path.Combine(workspace.DataRootPath, "config.json")))!.AsObject();
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(config.ContainsKey("oauth:tokenCache"), Is.False);
+            Assert.That(config.ContainsKey("oauth:tokenCacheV2"), Is.False);
+            Assert.That(config.ContainsKey("lastKnownAccountUuid"), Is.False);
+            Assert.That(config["unrelatedSetting"]!.GetValue<string>(), Is.EqualTo("preserved fixture value"));
+            Assert.That(File.Exists(Path.Combine(workspace.DataRootPath, "Local State")), Is.True);
+            foreach (string cookiePath in ProfileFilePaths(workspace.DataRootPath).Skip(2)) {
+                Assert.That(File.Exists(cookiePath), Is.False, cookiePath);
+            }
+        }
+    }
+
+    [Test]
+    public async Task PrepareClearAuthAsync_RestoreTransactionRestoresOriginalBytes() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        Dictionary<string, byte[]> originals = ProfileFilePaths(workspace.DataRootPath)
+            .ToDictionary(path => path, File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareClearAuthAsync(workspace.Installation, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+
+        await store.RestoreTransactionAsync(workspace.Installation, transactionId, true, CancellationToken.None);
+
+        foreach ((string path, byte[] expected) in originals) {
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(expected), path);
+        }
+    }
+
+    [Test]
+    public async Task PrepareClearAuthAsync_RestoreTwiceThenCommit_IsIdempotent() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        Dictionary<string, byte[]> originals = ProfileFilePaths(workspace.DataRootPath)
+            .ToDictionary(path => path, File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareClearAuthAsync(workspace.Installation, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+
+        await store.RestoreTransactionAsync(workspace.Installation, transactionId, true, CancellationToken.None);
+        await store.RestoreTransactionAsync(workspace.Installation, transactionId, true, CancellationToken.None);
+        await store.CommitTransactionAsync(workspace.Installation, transactionId, CancellationToken.None);
+
+        foreach ((string path, byte[] expected) in originals) {
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(expected), path);
+        }
+
+        Assert.That(TransactionDirectories(workspace.DataRootPath), Is.Empty);
+    }
+
+    [Test]
+    public async Task PrepareClearAuthAsync_RestoreAfterCookiesRecreated_ReplacesExternalChanges() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+        Dictionary<string, byte[]> originals = ProfileFilePaths(workspace.DataRootPath)
+            .Where(File.Exists)
+            .ToDictionary(path => path, File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+        Guid transactionId = Guid.NewGuid();
+        await store.PrepareClearAuthAsync(workspace.Installation, transactionId, CancellationToken.None);
+        await store.ApplyRestoreAsync(workspace.Installation, transactionId, CancellationToken.None);
+        // 模擬使用者在清除後於 Desktop 登入：auth 鍵與 Cookie 檔都被重新建立。
+        string configPath = Path.Combine(workspace.DataRootPath, "config.json");
+        JsonObject recreatedConfig = JsonNode.Parse(File.ReadAllText(configPath))!.AsObject();
+        recreatedConfig["oauth:tokenCache"] = """{"fixture":{"accessToken":"recreated-fixture-token"}}""";
+        recreatedConfig["lastKnownAccountUuid"] = "33333333-3333-4333-8333-333333333333";
+        File.WriteAllText(configPath, recreatedConfig.ToJsonString());
+        File.WriteAllBytes(Path.Combine(workspace.DataRootPath, "Network", "Cookies"), [99, 98, 97]);
+        File.WriteAllBytes(Path.Combine(workspace.DataRootPath, "Network", "Cookies-wal"), [96]);
+
+        await store.RestoreTransactionAsync(workspace.Installation, transactionId, true, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            foreach ((string path, byte[] expected) in originals) {
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(expected), path);
+            }
+
+            foreach (string path in ProfileFilePaths(workspace.DataRootPath).Where(path => !originals.ContainsKey(path))) {
+                Assert.That(File.Exists(path), Is.False, path);
+            }
+        }
+    }
+
+    [Test]
+    public async Task CommitTransactionAsync_MissingDirectory_DoesNotThrow() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+
+        await Assert.DoesNotThrowAsync(async () => await store.CommitTransactionAsync(
+            workspace.Installation,
+            Guid.NewGuid(),
+            CancellationToken.None
+        ));
+    }
+
+    [Test]
+    public async Task PrepareClearAuthAsync_RejectsRunningDesktop() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        FakeProcessController controller = new() { Status = IClaudeDesktopProcessController.ProcessStatus.Running };
+        WindowsClaudeDesktopProfileStore store = CreateStore(controller);
+        Dictionary<string, byte[]> originals = ProfileFilePaths(workspace.DataRootPath)
+            .ToDictionary(path => path, File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+
+        await Assert.CatchAsync<IOException>(() => store.PrepareClearAuthAsync(
+            workspace.Installation,
+            Guid.NewGuid(),
+            CancellationToken.None
+        ));
+
+        foreach ((string path, byte[] expected) in originals) {
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(expected), path);
+        }
+    }
+
+    [Test]
+    public async Task PrepareClearAuthAsync_RejectsMissingBinding() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CreateDesktopFiles(workspace.DataRootPath, includeAllSidecars: true);
+        WindowsClaudeDesktopProfileStore store = CreateStore(new FakeProcessController());
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.PrepareClearAuthAsync(
+            workspace.Installation with { Binding = null },
+            Guid.NewGuid(),
+            CancellationToken.None
+        ));
+    }
+
+    [Test]
     public async Task Transaction_RestartsBeforeAndAfterEveryApplyAndRollbackRename(
         [Range(1, 10)] int renameNumber,
         [Values] bool afterRename,

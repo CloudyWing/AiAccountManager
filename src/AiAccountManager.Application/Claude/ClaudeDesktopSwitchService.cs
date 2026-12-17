@@ -12,9 +12,9 @@ public sealed class ClaudeDesktopSwitchService {
     private const string TargetIdentityUnverifiedCode = "target_identity_unverified";
     private const string OtherAccountDetail = "other_account";
     private const string UnknownDetail = "unknown";
-    private const string TargetIdentityMismatchMessage = "目標帳號與保存時的身分不一致，請重新保存。";
+    private const string TargetIdentityMismatchMessage = "目標帳號與保存時的身分不一致，請用「新增帳號」重新登入此帳號。";
     private const string ReauthenticationRequiredMessage
-        = "目標帳號保存的登入資料已失效，請在 Claude Desktop 登入此帳號後重新保存。在 Claude Desktop 登出會使保存的登入資料失效。";
+        = "目標帳號保存的登入資料已失效，請用「新增帳號」重新登入此帳號。";
 
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(20);
     private readonly IClaudeAccountRepository accountRepository;
@@ -151,7 +151,7 @@ public sealed class ClaudeDesktopSwitchService {
             || !IsProfileSnapshot(targetProfile, targetSnapshot, locateResult.Installation)
             || !HasCompleteCookieSidecarSnapshot(targetSnapshot)) {
             return new(SwitchOutcome.Blocked, null,
-                "目標帳號的登入資料已遺失或失效，請重新保存此帳號。未修改 Claude Desktop 資料。");
+                "目標帳號的登入資料已遺失或失效，請用「新增帳號」重新登入此帳號。未修改 Claude Desktop 資料。");
         }
 
         IClaudeDesktopProcessController.ProcessStatus initialProcessStatus;
@@ -570,6 +570,25 @@ public sealed class ClaudeDesktopSwitchService {
             ) with { Transaction = transaction };
         }
 
+        ClaudeAddAccountSession? addAccountSession;
+        try {
+            addAccountSession = await accountRepository.LoadAddAccountSessionAsync(cancellationToken);
+        } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+            throw;
+        } catch (Exception) {
+            return SwitchPreview.Failed(PreviewOutcome.Blocked, null, null, false, "無法確認是否有進行中的新增帳號流程。");
+        }
+
+        if (addAccountSession is { IsTerminal: false }) {
+            return SwitchPreview.Failed(
+                PreviewOutcome.AddAccountInProgress,
+                catalog.Profiles.FirstOrDefault(profile => profile.ProfileId == addAccountSession.OriginalProfileId),
+                catalog.Profiles.FirstOrDefault(profile => profile.ProfileId == targetProfileId),
+                historyService is not null,
+                "新增帳號進行中，完成或取消後才能切換帳號。"
+            );
+        }
+
         IClaudeDesktopInstallationLocator.LocateResult locateResult;
         try {
             locateResult = await ResolveProfileInstallationAsync(targetProfileId, allowRunningObservation: true, cancellationToken);
@@ -633,12 +652,12 @@ public sealed class ClaudeDesktopSwitchService {
             throw;
         } catch (Exception) {
             return SwitchPreview.Failed(PreviewOutcome.SourceBindingMismatch, sourceProfile, targetProfile,
-                historyService is not null, "來源帳號的資料與目前安裝不符，請重新保存來源帳號。");
+                historyService is not null, "來源帳號的資料與目前安裝不符，請用「新增帳號」重新登入來源帳號。");
         }
 
         if (sourceSnapshot is null || !IsProfileSnapshot(sourceProfile, sourceSnapshot, locateResult.Installation)) {
             return SwitchPreview.Failed(PreviewOutcome.SourceBindingMismatch, sourceProfile, targetProfile,
-                historyService is not null, "來源帳號的資料與目前安裝不符，請重新保存來源帳號。");
+                historyService is not null, "來源帳號的資料與目前安裝不符，請用「新增帳號」重新登入來源帳號。");
         }
 
         if (sourceProfile.ProfileId == targetProfile.ProfileId) {
@@ -654,18 +673,18 @@ public sealed class ClaudeDesktopSwitchService {
             throw;
         } catch (Exception) {
             return SwitchPreview.Failed(PreviewOutcome.TargetSnapshotMissing, sourceProfile, targetProfile,
-                historyService is not null, "目標帳號的登入資料已遺失或失效，請重新保存此帳號。");
+                historyService is not null, "目標帳號的登入資料已遺失或失效，請用「新增帳號」重新登入此帳號。");
         }
 
         if (targetSnapshot is null) {
             return SwitchPreview.Failed(PreviewOutcome.TargetSnapshotMissing, sourceProfile, targetProfile,
-                historyService is not null, "目標帳號的登入資料已遺失或失效，請重新保存此帳號。");
+                historyService is not null, "目標帳號的登入資料已遺失或失效，請用「新增帳號」重新登入此帳號。");
         }
 
         if (!IsProfileSnapshot(targetProfile, targetSnapshot, locateResult.Installation)
             || !HasCompleteCookieSidecarSnapshot(targetSnapshot)) {
             return SwitchPreview.Failed(PreviewOutcome.TargetBindingMismatch, sourceProfile, targetProfile,
-                historyService is not null, "目標帳號的登入資料已遺失或失效，請重新保存此帳號。");
+                historyService is not null, "目標帳號的登入資料已遺失或失效，請用「新增帳號」重新登入此帳號。");
         }
 
         SavedProfileVerification targetVerification = await VerifySavedProfileAsync(
@@ -1228,7 +1247,7 @@ public sealed class ClaudeDesktopSwitchService {
             string? forwardFailureCode = ResolveSwitchFailureCode(transaction, failureCode);
             return new(SwitchOutcome.FailedRolledBack, rolledBack,
                 forwardFailureCode == TargetIdentityUnverifiedCode + ":" + ClaudeDesktopIdentityReader.RejectedDetail
-                    ? "目標帳號保存的登入資料已失效，已還原原帳號。請在 Claude Desktop 登入目標帳號後重新保存。"
+                    ? "目標帳號保存的登入資料已失效，已還原原帳號。請用「新增帳號」重新登入目標帳號。"
                     : "Claude 帳號切換失敗，原來源帳號已還原並重新驗證。");
         } catch (Exception exception) {
             return await RecordRecoveryRequiredAsync(journal, GetRollbackFailureCode(exception), failureCode);
@@ -1541,7 +1560,10 @@ public sealed class ClaudeDesktopSwitchService {
         ProcessStatusUnknown,
 
         /// <summary>無法載入交易必要資料。</summary>
-        Blocked
+        Blocked,
+
+        /// <summary>有進行中的新增帳號流程。</summary>
+        AddAccountInProgress
     }
 
     /// <summary>

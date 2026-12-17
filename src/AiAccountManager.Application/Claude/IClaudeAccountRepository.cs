@@ -71,6 +71,23 @@ public interface IClaudeAccountRepository {
     );
 
     /// <summary>
+    /// 載入新增帳號流程 journal。
+    /// </summary>
+    /// <param name="cancellationToken">取消讀取作業的權杖。</param>
+    /// <returns>最近一筆流程 journal；尚無流程時為 <see langword="null" />。</returns>
+    Task<ClaudeAddAccountSession?> LoadAddAccountSessionAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// 原子保存新增帳號流程 journal，進行中的流程不可被不同流程取代或改綁來源。
+    /// </summary>
+    /// <param name="session">流程 journal 資料。</param>
+    /// <param name="cancellationToken">取消寫入作業的權杖。</param>
+    Task SaveAddAccountSessionAsync(
+        ClaudeAddAccountSession session,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
     /// 載入 profile catalog 的不可變檢視。
     /// </summary>
     /// <param name="Profiles">已保存的 profile。</param>

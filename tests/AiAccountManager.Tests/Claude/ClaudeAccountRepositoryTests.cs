@@ -385,6 +385,302 @@ public sealed class WindowsClaudeAccountRepositoryTests {
         }
     }
 
+    [Test]
+    public async Task SaveAddAccountSessionAsync_RoundTripsProtectedSession() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        string appDataPath = Path.Combine(workspace.RootPath, "application-data");
+        CurrentUserDataDirectory dataDirectory = new(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeAddAccountSession session = CreateAddAccountSession(
+            workspace.Installation,
+            ClaudeAddAccountSession.Stage.AwaitingSignIn,
+            ProfileId,
+            3,
+            "Work"
+        );
+
+        await repository.SaveAddAccountSessionAsync(session, CancellationToken.None);
+        ClaudeAddAccountSession? restored = await repository.LoadAddAccountSessionAsync(CancellationToken.None);
+
+        Assert.That(restored, Is.Not.Null);
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(restored!.SessionId, Is.EqualTo(session.SessionId));
+            Assert.That(restored.ClearTransactionId, Is.EqualTo(session.ClearTransactionId));
+            Assert.That(restored.InstallationId, Is.EqualTo(session.InstallationId));
+            Assert.That(restored.DataRootFingerprint, Is.EqualTo(session.DataRootFingerprint));
+            Assert.That(restored.OriginalProfileId, Is.EqualTo(ProfileId));
+            Assert.That(restored.OriginalProfileRevision, Is.EqualTo(3));
+            Assert.That(restored.Alias, Is.EqualTo("Work"));
+            Assert.That(restored.CurrentStage, Is.EqualTo(ClaudeAddAccountSession.Stage.AwaitingSignIn));
+            Assert.That(restored.IsTerminal, Is.False);
+            Assert.That(restored.HasOriginalSnapshot, Is.True);
+            Assert.That(restored.RootBinding.Source.DataRoot, Is.EqualTo(session.RootBinding.Source.DataRoot));
+            Assert.That(restored.CreateInstallation().Binding, Is.Not.Null);
+        }
+
+        string journalText = await File.ReadAllTextAsync(
+            Path.Combine(appDataPath, "claude-profiles", "add-account-session.json")
+        );
+        Assert.That(journalText, Does.Not.Contain(session.RootBinding.Source.DataRoot.Replace("\\", "\\\\")));
+        Assert.That(journalText, Does.Not.Contain("\"alias\""));
+    }
+
+    [Test]
+    public async Task SaveAddAccountSessionAsync_RejectsReplacingPendingSessionWithDifferentId() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeAddAccountSession pending = CreateAddAccountSession(
+            workspace.Installation,
+            ClaudeAddAccountSession.Stage.AwaitingSignIn,
+            null,
+            null,
+            null
+        );
+        await repository.SaveAddAccountSessionAsync(pending, CancellationToken.None);
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await repository.SaveAddAccountSessionAsync(
+            pending with { SessionId = Guid.NewGuid() },
+            CancellationToken.None
+        ));
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await repository.SaveAddAccountSessionAsync(
+            pending with { ClearTransactionId = Guid.NewGuid() },
+            CancellationToken.None
+        ));
+        ClaudeAddAccountSession? current = await repository.LoadAddAccountSessionAsync(CancellationToken.None);
+        Assert.That(current!.SessionId, Is.EqualTo(pending.SessionId));
+    }
+
+    [Test]
+    public async Task SaveAddAccountSessionAsync_AllowsNewSessionAfterTerminal() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeAddAccountSession cancelled = CreateAddAccountSession(
+            workspace.Installation,
+            ClaudeAddAccountSession.Stage.Cancelled,
+            null,
+            null,
+            null
+        );
+        await repository.SaveAddAccountSessionAsync(cancelled, CancellationToken.None);
+        ClaudeAddAccountSession next = CreateAddAccountSession(
+            workspace.Installation,
+            ClaudeAddAccountSession.Stage.Prepared,
+            null,
+            null,
+            null
+        );
+
+        await repository.SaveAddAccountSessionAsync(next, CancellationToken.None);
+
+        ClaudeAddAccountSession? current = await repository.LoadAddAccountSessionAsync(CancellationToken.None);
+        Assert.That(current!.SessionId, Is.EqualTo(next.SessionId));
+        Assert.That(current.CurrentStage, Is.EqualTo(ClaudeAddAccountSession.Stage.Prepared));
+    }
+
+    [Test]
+    public async Task SaveAddAccountSessionAsync_AllowsRewritingTerminalSessionFailureCode() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeAddAccountSession completed = CreateAddAccountSession(
+            workspace.Installation,
+            ClaudeAddAccountSession.Stage.Completed,
+            null,
+            null,
+            null
+        ) with { FailureCode = "clear_cleanup_pending" };
+        await repository.SaveAddAccountSessionAsync(completed, CancellationToken.None);
+
+        await repository.SaveAddAccountSessionAsync(completed with { FailureCode = null }, CancellationToken.None);
+
+        ClaudeAddAccountSession? current = await repository.LoadAddAccountSessionAsync(CancellationToken.None);
+        Assert.That(current!.SessionId, Is.EqualTo(completed.SessionId));
+        Assert.That(current.FailureCode, Is.Null);
+    }
+
+    [Test]
+    public async Task SaveAddAccountSessionAsync_RejectsInconsistentOriginalProfile() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeAddAccountSession session = CreateAddAccountSession(
+            workspace.Installation,
+            ClaudeAddAccountSession.Stage.Prepared,
+            null,
+            null,
+            null
+        );
+
+        await Assert.ThrowsAsync<ArgumentException>(async () => await repository.SaveAddAccountSessionAsync(
+            session with { OriginalProfileId = ProfileId },
+            CancellationToken.None
+        ));
+        await Assert.ThrowsAsync<ArgumentException>(async () => await repository.SaveAddAccountSessionAsync(
+            session with { Alias = new string('x', 81) },
+            CancellationToken.None
+        ));
+        Assert.That(await repository.LoadAddAccountSessionAsync(CancellationToken.None), Is.Null);
+    }
+
+    [Test]
+    public async Task SaveAddAccountSessionAsync_PendingCleanups_RoundTripsAndRecreatesInstallation() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeAddAccountSession session = CreateAddAccountSession(
+            workspace.Installation,
+            ClaudeAddAccountSession.Stage.Cancelled,
+            null,
+            null,
+            null
+        ) with {
+            FailureCode = "clear_cleanup_pending",
+            PendingCleanups = CreatePendingCleanups(workspace.Installation, 2)
+        };
+
+        await repository.SaveAddAccountSessionAsync(session, CancellationToken.None);
+        ClaudeAddAccountSession? restored = await repository.LoadAddAccountSessionAsync(CancellationToken.None);
+
+        Assert.That(restored, Is.Not.Null);
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(restored!.PendingCleanups, Has.Count.EqualTo(2));
+            Assert.That(
+                restored.PendingCleanups!.Select(cleanup => cleanup.TransactionId),
+                Is.EqualTo(session.PendingCleanups!.Select(cleanup => cleanup.TransactionId))
+            );
+            Assert.That(restored.PendingCleanups![0].DataRootFingerprint, Is.EqualTo(workspace.Installation.DataRootFingerprint));
+            Assert.That(restored.PendingCleanups![0].CreateInstallation().Binding, Is.Not.Null);
+            Assert.That(restored.CollectPendingCleanups().Select(cleanup => cleanup.TransactionId), Is.EqualTo(
+                new[] { session.ClearTransactionId }.Concat(session.PendingCleanups.Select(cleanup => cleanup.TransactionId))
+            ));
+        }
+    }
+
+    [Test]
+    public async Task LoadAddAccountSessionAsync_JournalWithoutPendingCleanupsField_ReadsAsEmptyList() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        string appDataPath = Path.Combine(workspace.RootPath, "application-data");
+        CurrentUserDataDirectory dataDirectory = new(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeAddAccountSession session = CreateAddAccountSession(
+            workspace.Installation,
+            ClaudeAddAccountSession.Stage.Cancelled,
+            null,
+            null,
+            null
+        );
+        await repository.SaveAddAccountSessionAsync(session, CancellationToken.None);
+        bool hadField = RewriteAddAccountJournalPayload(appDataPath, payload => payload.Remove("pendingCleanups"));
+
+        ClaudeAddAccountSession? restored = await repository.LoadAddAccountSessionAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(hadField, Is.True);
+            Assert.That(restored, Is.Not.Null);
+            Assert.That(restored!.SessionId, Is.EqualTo(session.SessionId));
+            Assert.That(restored.PendingCleanups, Is.Null);
+            Assert.That(restored.CollectPendingCleanups(), Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task SaveAddAccountSessionAsync_InvalidPendingCleanups_IsRejected() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        ClaudeAddAccountSession session = CreateAddAccountSession(
+            workspace.Installation,
+            ClaudeAddAccountSession.Stage.Cancelled,
+            null,
+            null,
+            null
+        );
+        ClaudeAddAccountSession.PendingClearCleanup valid = CreatePendingCleanups(workspace.Installation, 1)[0];
+        ClaudeDesktopRootBinding invalidBinding = valid.RootBinding with { LocalStateEncryptedKeySha256 = "not-a-digest" };
+        IReadOnlyList<ClaudeAddAccountSession.PendingClearCleanup>[] invalidLists = [
+            [valid with { TransactionId = Guid.Empty }],
+            [valid with { TransactionId = session.ClearTransactionId }],
+            [valid, valid],
+            [valid with { DataRootFingerprint = " " }],
+            [valid with { RootBinding = invalidBinding }],
+            CreatePendingCleanups(workspace.Installation, ClaudeAddAccountSession.MaximumPendingCleanups + 1)
+        ];
+
+        foreach (IReadOnlyList<ClaudeAddAccountSession.PendingClearCleanup> invalid in invalidLists) {
+            await Assert.ThrowsAsync<ArgumentException>(async () => await repository.SaveAddAccountSessionAsync(
+                session with { PendingCleanups = invalid },
+                CancellationToken.None
+            ));
+        }
+
+        await repository.SaveAddAccountSessionAsync(
+            session with { PendingCleanups = CreatePendingCleanups(workspace.Installation, ClaudeAddAccountSession.MaximumPendingCleanups) },
+            CancellationToken.None
+        );
+        ClaudeAddAccountSession? current = await repository.LoadAddAccountSessionAsync(CancellationToken.None);
+        Assert.That(current!.PendingCleanups, Has.Count.EqualTo(ClaudeAddAccountSession.MaximumPendingCleanups));
+    }
+
+    private static List<ClaudeAddAccountSession.PendingClearCleanup> CreatePendingCleanups(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        int count
+    ) {
+        ClaudeDesktopRootBinding binding = installation.Binding
+            ?? throw new InvalidOperationException("The fixture installation has no binding.");
+        return Enumerable.Range(0, count)
+            .Select(_ => new ClaudeAddAccountSession.PendingClearCleanup(
+                Guid.NewGuid(),
+                installation.DataRootFingerprint,
+                binding
+            ))
+            .ToList();
+    }
+
+    private static bool RewriteAddAccountJournalPayload(string appDataPath, Func<JsonObject, bool> edit) {
+        string journalPath = Path.Combine(appDataPath, "claude-profiles", "add-account-session.json");
+        JsonObject envelope = JsonNode.Parse(File.ReadAllBytes(journalPath))!.AsObject();
+        DpapiSecretProtector protector = new();
+        byte[] protectedPayload = Convert.FromBase64String(envelope["protectedPayloadBase64"]!.GetValue<string>());
+        byte[] plaintext = protector.Unprotect(protectedPayload);
+        try {
+            JsonObject payload = JsonNode.Parse(plaintext)!.AsObject();
+            bool edited = edit(payload);
+            byte[] rewritten = protector.Protect(JsonSerializer.SerializeToUtf8Bytes(payload));
+            envelope["protectedPayloadBase64"] = Convert.ToBase64String(rewritten);
+            File.WriteAllText(journalPath, envelope.ToJsonString());
+            return edited;
+        } finally {
+            CryptographicOperations.ZeroMemory(protectedPayload);
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    private static ClaudeAddAccountSession CreateAddAccountSession(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        ClaudeAddAccountSession.Stage stage,
+        Guid? originalProfileId,
+        long? originalProfileRevision,
+        string? alias
+    ) {
+        return new(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            installation.InstallationId,
+            installation.DataRootFingerprint,
+            installation.Binding ?? throw new InvalidOperationException("The fixture installation has no binding."),
+            originalProfileId,
+            originalProfileRevision,
+            alias,
+            stage,
+            null,
+            ClaudeTestData.Now.AddMinutes(-1),
+            ClaudeTestData.Now,
+            null
+        );
+    }
+
     private static byte[] ReadJournalPayload(string appDataPath) {
         string journalPath = Path.Combine(appDataPath, "claude-profiles", "switch-transaction.json");
         using JsonDocument envelope = JsonDocument.Parse(File.ReadAllBytes(journalPath));

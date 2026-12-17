@@ -33,7 +33,7 @@ public sealed class ClaudeRemoveAccountDialogTests : ComponentTestBase {
             Assert.That(provider.Markup, Does.Contain("確認移除 Claude 帳號"));
             Assert.That(provider.Markup, Does.Contain("工作"));
             Assert.That(provider.Markup, Does.Contain("身分：w***@example.test"));
-            Assert.That(provider.Markup, Does.Contain("Claude Desktop 目前的登入狀態與 Code Session 不受影響"));
+            Assert.That(provider.Markup, Does.Contain("要再加入時請用「新增帳號」。Claude Desktop 目前的登入狀態與 Code Session 不受影響"));
         });
     }
 

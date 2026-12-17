@@ -92,6 +92,7 @@ public static class Program {
                         services.AddSingleton<CodexQuotaScheduler>();
                         services.AddSingleton<CodexDesktopSwitchService>();
                         services.AddSingleton<ClaudeAccountService>();
+                        services.AddSingleton<ClaudeAddAccountService>();
                         services.AddSingleton<ClaudeQuotaService>();
                         services.AddSingleton<ClaudeQuotaScheduler>();
                         services.AddSingleton<AgyQuotaService>();

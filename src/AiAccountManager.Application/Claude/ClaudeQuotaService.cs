@@ -182,7 +182,7 @@ public sealed class ClaudeQuotaService {
                     profileId,
                     previousSnapshot,
                     ClaudeQuotaSnapshot.RefreshStatus.ReauthenticationRequired,
-                    "此帳號的登入資料已遺失或失效，請在 Claude Desktop 重新登入並重新保存帳號。"
+                    "此帳號的登入資料已遺失或失效，請用「新增帳號」重新登入此帳號。"
                 );
                 return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
             }
@@ -194,7 +194,7 @@ public sealed class ClaudeQuotaService {
                     profileId,
                     previousSnapshot,
                     ClaudeQuotaSnapshot.RefreshStatus.ReauthenticationRequired,
-                    "登入已失效，請在 Claude Desktop 重新登入並重新保存帳號。"
+                    "登入已失效，請用「新增帳號」重新登入此帳號。"
                 );
                 return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
             }
@@ -250,7 +250,7 @@ public sealed class ClaudeQuotaService {
                     previousSnapshot,
                     status,
                     status == ClaudeQuotaSnapshot.RefreshStatus.ReauthenticationRequired
-                        ? "登入已失效，請在 Claude Desktop 重新登入並重新保存帳號。"
+                        ? "登入已失效，請用「新增帳號」重新登入此帳號。"
                         : status == ClaudeQuotaSnapshot.RefreshStatus.Stale
                             ? "查詢過於頻繁，顯示的是上次成功的結果。"
                             : status == ClaudeQuotaSnapshot.RefreshStatus.Error
@@ -288,7 +288,7 @@ public sealed class ClaudeQuotaService {
                         profileId,
                         previousSnapshot,
                         ClaudeQuotaSnapshot.RefreshStatus.ReauthenticationRequired,
-                        "登入已失效，請在 Claude Desktop 重新登入並重新保存帳號。"
+                        "登入已失效，請用「新增帳號」重新登入此帳號。"
                     ),
                 IClaudeOAuthClient.Outcome.RateLimited => CreateRateLimitedView(
                     profileId,

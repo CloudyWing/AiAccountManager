@@ -167,7 +167,7 @@ public sealed class ClaudeDesktopSwitchServiceTests {
 
         Assert.That(preview.CanProceed, Is.False);
         Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.TargetBindingMismatch));
-        Assert.That(preview.Message, Does.Contain("請重新保存此帳號"));
+        Assert.That(preview.Message, Does.Contain("請用「新增帳號」重新登入此帳號"));
         Assert.That(fixture.Process.CloseCallCount, Is.Zero);
         Assert.That(fixture.HistoryStore!.Operations, Is.Empty);
     }
@@ -260,6 +260,50 @@ public sealed class ClaudeDesktopSwitchServiceTests {
 
         Assert.That(preview.CanProceed, Is.False);
         Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.RecoveryRequired));
+        Assert.That(fixture.ProfileStore.ReadCurrentCallCount, Is.Zero);
+        Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_PendingAddAccountSession_ReturnsAddAccountInProgress() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.Repository.AddAccountSession = new(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            ClaudeTestData.Installation.InstallationId,
+            ClaudeTestData.Installation.DataRootFingerprint,
+            ClaudeTestData.Binding,
+            null,
+            null,
+            null,
+            ClaudeAddAccountSession.Stage.AwaitingSignIn,
+            null,
+            ClaudeTestData.Now.AddMinutes(-1),
+            ClaudeTestData.Now,
+            null
+        );
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        Assert.That(preview.CanProceed, Is.False);
+        Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.AddAccountInProgress));
+        Assert.That(preview.Message, Is.EqualTo("新增帳號進行中，完成或取消後才能切換帳號。"));
+        Assert.That(fixture.ProfileStore.ReadCurrentCallCount, Is.Zero);
+        Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_AddAccountSessionLoadFails_ReturnsBlockedWithoutClosingDesktop() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.Repository.ThrowOnLoadAddAccountSession = true;
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        Assert.That(preview.CanProceed, Is.False);
+        Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.Blocked));
+        Assert.That(preview.Message, Is.EqualTo("無法確認是否有進行中的新增帳號流程。"));
         Assert.That(fixture.ProfileStore.ReadCurrentCallCount, Is.Zero);
         Assert.That(fixture.Process.CloseCallCount, Is.Zero);
     }
@@ -987,7 +1031,7 @@ public sealed class ClaudeDesktopSwitchServiceTests {
             Assert.That(retried.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
             Assert.That(retried.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:rejected"));
             Assert.That(retried.Message, Is.EqualTo(
-                "目標帳號保存的登入資料已失效，已還原原帳號。請在 Claude Desktop 登入目標帳號後重新保存。"
+                "目標帳號保存的登入資料已失效，已還原原帳號。請用「新增帳號」重新登入目標帳號。"
             ));
         }
     }
@@ -1007,7 +1051,7 @@ public sealed class ClaudeDesktopSwitchServiceTests {
             Assert.That(preview.CanProceed, Is.False);
             Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.ReauthenticationRequired));
             Assert.That(preview.Message, Is.EqualTo(
-                "目標帳號保存的登入資料已失效，請在 Claude Desktop 登入此帳號後重新保存。在 Claude Desktop 登出會使保存的登入資料失效。"
+                "目標帳號保存的登入資料已失效，請用「新增帳號」重新登入此帳號。"
             ));
             Assert.That(fixture.Process.CloseCallCount, Is.Zero);
         }
@@ -1068,7 +1112,7 @@ public sealed class ClaudeDesktopSwitchServiceTests {
             Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
             Assert.That(result.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:rejected"));
             Assert.That(result.Message, Is.EqualTo(
-                "目標帳號保存的登入資料已失效，已還原原帳號。請在 Claude Desktop 登入目標帳號後重新保存。"
+                "目標帳號保存的登入資料已失效，已還原原帳號。請用「新增帳號」重新登入目標帳號。"
             ));
         }
     }

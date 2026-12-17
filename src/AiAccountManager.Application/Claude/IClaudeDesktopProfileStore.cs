@@ -62,6 +62,19 @@ public interface IClaudeDesktopProfileStore {
     );
 
     /// <summary>
+    /// 依固定來源綁定建立「清除登入資料」交易：移除 config.json 的 auth 欄位，並刪除 Cookie 資料庫與其 sidecar，
+    /// 使 Desktop 下次啟動時回到登入畫面。不修改 Desktop live 檔案，套用、還原與提交沿用既有交易成員。
+    /// </summary>
+    /// <param name="installation">包含重驗後來源綁定的 Desktop 安裝。</param>
+    /// <param name="transactionId">應用程式 journal 的交易識別碼。</param>
+    /// <param name="cancellationToken">取消準備作業的權杖。</param>
+    Task PrepareClearAuthAsync(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        Guid transactionId,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
     /// 依 durable intent 逐檔套用目標 auth 與 Cookie，並於每次 live mutation 前重查程序狀態。
     /// </summary>
     /// <param name="installation">包含重驗後來源綁定的 Desktop 安裝。</param>

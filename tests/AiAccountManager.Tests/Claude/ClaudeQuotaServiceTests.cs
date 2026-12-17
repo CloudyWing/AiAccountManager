@@ -316,6 +316,23 @@ public sealed class ClaudeQuotaServiceTests {
         Assert.That(oauth.UsageTokens, Is.Empty);
     }
 
+    [TestCase(IClaudeOAuthClient.Outcome.Unauthorized)]
+    [TestCase(IClaudeOAuthClient.Outcome.Forbidden)]
+    public async Task RefreshAsync_RejectedToken_GuidesAddAccount(IClaudeOAuthClient.Outcome outcome) {
+        (ClaudeAccountProfile profile, ClaudeAccountProfile.DesktopSnapshot snapshot,
+            ClaudeTestAccountRepository accountRepository, ClaudeTestProfileStore profileStore,
+            ClaudeTestOAuthClient oauth) = CreateSingleProfile(outcome);
+        ClaudeQuotaService service = CreateService(accountRepository, profileStore, oauth, new());
+
+        ClaudeQuotaSnapshot.View result = await service.RefreshAsync(profile.ProfileId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Message, Does.Contain("請用「新增帳號」重新登入此帳號"));
+            Assert.That(result.Message, Does.Not.Contain("重新保存"));
+            Assert.That(result.Message, Does.Not.Contain("登出"));
+        }
+    }
+
     [Test]
     public async Task RefreshAsync_RateLimitKeepsLastGoodSnapshotAndRetryTime() {
         (ClaudeAccountProfile profile, ClaudeAccountProfile.DesktopSnapshot snapshot,

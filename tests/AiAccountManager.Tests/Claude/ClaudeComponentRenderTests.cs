@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Reflection;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.Web.HtmlRendering;
@@ -213,7 +214,6 @@ public sealed class ClaudeComponentRenderTests {
         Assert.Multiple(() => {
             Assert.That(html, Does.Contain("已保存帳號"));
             Assert.That(html, Does.Contain("2 個"));
-            Assert.That(html, Does.Contain("目前 Desktop 帳號"));
             Assert.That(html, Does.Contain("Alpha"));
             Assert.That(html, Does.Contain("Beta"));
             Assert.That(html, Does.Contain("尚未查詢此 Claude 帳號的額度。"));
@@ -516,7 +516,7 @@ public sealed class ClaudeComponentRenderTests {
     }
 
     [Test]
-    public async Task ClaudePage_ShowsReadOnlyIdentityWhileDesktopRunsAndDisablesCapture() {
+    public async Task ClaudePage_DesktopRunning_KeepsAddAccountEnabled() {
         ClaudeAccountProfile profile = CreateProfile("Alpha", "account-alpha", "organization-alpha");
         FakeClaudeAccountRepository repository = new() {
             Profiles = [profile]
@@ -532,8 +532,406 @@ public sealed class ClaudeComponentRenderTests {
             Assert.That(html, Does.Contain("目前 Claude Desktop 身分"));
             Assert.That(html, Does.Contain("已驗證"));
             Assert.That(html, Does.Contain("程序：執行中"));
-            Assert.That(html, Does.Contain("請先正常結束 Claude Desktop，再保存目前帳號。"));
+            Assert.That(FindButtonTag(html, "新增帳號"), Does.Not.Contain("disabled"));
         });
+    }
+
+    [Test]
+    public async Task ClaudePage_ShowsAddAccountCard() {
+        await using ServiceProvider services = CreatePageServices(new FakeClaudeAccountRepository());
+
+        string html = await RenderAsync<ClaudePage>(services);
+
+        Assert.Multiple(() => {
+            Assert.That(html, Does.Contain("add-account-card"));
+            Assert.That(html, Does.Contain("新增帳號"));
+            Assert.That(html, Does.Contain("加入另一個 Claude 帳號，或重新登入已失效的帳號。"));
+            Assert.That(html, Does.Contain("帳號別名（選填）"));
+        });
+    }
+
+    [Test]
+    public async Task ClaudePage_PendingAddAccountSession_ShowsDialog() {
+        FakeClaudeAccountRepository repository = new() {
+            AddAccountSession = CreateAddAccountSession(ClaudeAddAccountSession.Stage.AwaitingSignIn)
+        };
+        await using ServiceProvider services = CreatePageServices(repository);
+
+        string html = await RenderAsync<ClaudePage>(services);
+
+        // 靜態轉譯不輸出頁面內的 inline MudDialog，對話框內容改以 DialogService 轉譯；
+        // 顯示與模式由頁面使用的同一組判定方法，依頁面載入的 journal 狀態決定。
+        ClaudeAccountService.PageState pageState = await services.GetRequiredService<ClaudeAccountService>()
+            .GetPageStateAsync(CancellationToken.None);
+        bool visible = ClaudeAddAccountDialog.IsVisibleFor(pageState.AddAccountSession, false, false);
+        ClaudeAddAccountDialog.DialogMode mode = ClaudeAddAccountDialog.ResolveMode(pageState.AddAccountSession, false);
+        string dialogHtml = await RenderDialogAsync<ClaudeAddAccountDialog>(new Dictionary<string, object?> {
+            [nameof(ClaudeAddAccountDialog.Visible)] = visible,
+            [nameof(ClaudeAddAccountDialog.Mode)] = mode
+        });
+
+        Assert.Multiple(() => {
+            Assert.That(visible, Is.True);
+            Assert.That(mode, Is.EqualTo(ClaudeAddAccountDialog.DialogMode.AwaitingSignIn));
+            Assert.That(html, Does.Contain("新增帳號進行中，完成或取消後會更新目前身分。"));
+            Assert.That(FindButtonTag(html, "新增帳號"), Does.Contain("disabled"));
+            Assert.That(dialogHtml, Does.Contain("新增 Claude 帳號"));
+            Assert.That(dialogHtml, Does.Contain("完成並保存"));
+            Assert.That(dialogHtml, Does.Contain("請在 Claude Desktop 登入要加入的帳號"));
+        });
+    }
+
+    [Test]
+    public async Task ClaudePage_InterruptedAddAccountSession_ShowsInterruptedDialog() {
+        FakeClaudeAccountRepository repository = new() {
+            AddAccountSession = CreateAddAccountSession(ClaudeAddAccountSession.Stage.RecoveryRequired)
+        };
+        await using ServiceProvider services = CreatePageServices(repository);
+
+        string html = await RenderAsync<ClaudePage>(services);
+
+        ClaudeAccountService.PageState pageState = await services.GetRequiredService<ClaudeAccountService>()
+            .GetPageStateAsync(CancellationToken.None);
+        bool visible = ClaudeAddAccountDialog.IsVisibleFor(pageState.AddAccountSession, false, false);
+        ClaudeAddAccountDialog.DialogMode mode = ClaudeAddAccountDialog.ResolveMode(pageState.AddAccountSession, false);
+        string dialogHtml = await RenderDialogAsync<ClaudeAddAccountDialog>(new Dictionary<string, object?> {
+            [nameof(ClaudeAddAccountDialog.Visible)] = visible,
+            [nameof(ClaudeAddAccountDialog.Mode)] = mode
+        });
+
+        Assert.Multiple(() => {
+            Assert.That(visible, Is.True);
+            Assert.That(mode, Is.EqualTo(ClaudeAddAccountDialog.DialogMode.Interrupted));
+            Assert.That(html, Does.Contain("新增帳號進行中，完成或取消後會更新目前身分。"));
+            Assert.That(dialogHtml, Does.Contain("新增 Claude 帳號"));
+            Assert.That(dialogHtml, Does.Contain("新增帳號沒有完成"));
+        });
+    }
+
+    [TestCase(ClaudeAddAccountSession.Stage.Prepared, ClaudeAddAccountDialog.DialogMode.Interrupted)]
+    [TestCase(ClaudeAddAccountSession.Stage.ClearApplyStarted, ClaudeAddAccountDialog.DialogMode.Interrupted)]
+    [TestCase(ClaudeAddAccountSession.Stage.Cleared, ClaudeAddAccountDialog.DialogMode.Interrupted)]
+    [TestCase(ClaudeAddAccountSession.Stage.LaunchStarted, ClaudeAddAccountDialog.DialogMode.Interrupted)]
+    [TestCase(ClaudeAddAccountSession.Stage.AwaitingSignIn, ClaudeAddAccountDialog.DialogMode.AwaitingSignIn)]
+    [TestCase(ClaudeAddAccountSession.Stage.Completing, ClaudeAddAccountDialog.DialogMode.AwaitingSignIn)]
+    [TestCase(ClaudeAddAccountSession.Stage.CancelStarted, ClaudeAddAccountDialog.DialogMode.Interrupted)]
+    [TestCase(ClaudeAddAccountSession.Stage.RecoveryRequired, ClaudeAddAccountDialog.DialogMode.Interrupted)]
+    [TestCase(ClaudeAddAccountSession.Stage.Restored, ClaudeAddAccountDialog.DialogMode.Interrupted)]
+    public async Task ClaudePage_AddAccountSessionStage_MapsToDialogMode(
+        ClaudeAddAccountSession.Stage stage,
+        ClaudeAddAccountDialog.DialogMode expectedMode
+    ) {
+        FakeClaudeAccountRepository repository = new() {
+            AddAccountSession = CreateAddAccountSession(stage)
+        };
+        await using ServiceProvider services = CreatePageServices(repository);
+
+        ClaudeAccountService.PageState pageState = await services.GetRequiredService<ClaudeAccountService>()
+            .GetPageStateAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(pageState.AddAccountSession, Is.Not.Null);
+            Assert.That(ClaudeAddAccountDialog.IsVisibleFor(pageState.AddAccountSession, false, false), Is.True);
+            Assert.That(ClaudeAddAccountDialog.ResolveMode(pageState.AddAccountSession, false), Is.EqualTo(expectedMode));
+        }
+    }
+
+    [TestCase(ClaudeAddAccountSession.Stage.Completed)]
+    [TestCase(ClaudeAddAccountSession.Stage.Cancelled)]
+    public async Task ClaudePage_TerminalAddAccountSession_HidesDialog(ClaudeAddAccountSession.Stage stage) {
+        FakeClaudeAccountRepository repository = new() {
+            AddAccountSession = CreateAddAccountSession(stage)
+        };
+        await using ServiceProvider services = CreatePageServices(repository);
+
+        ClaudeAccountService.PageState pageState = await services.GetRequiredService<ClaudeAccountService>()
+            .GetPageStateAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(pageState.AddAccountSession, Is.Null);
+            Assert.That(ClaudeAddAccountDialog.IsVisibleFor(pageState.AddAccountSession, false, false), Is.False);
+            Assert.That(
+                ClaudeAddAccountDialog.ResolveMode(pageState.AddAccountSession, false),
+                Is.EqualTo(ClaudeAddAccountDialog.DialogMode.ConfirmRelogin)
+            );
+        }
+    }
+
+    [Test]
+    public void AddAccountDialog_VisibilityAndWorkingMode_FollowPageActivity() {
+        ClaudeAddAccountSession awaiting = CreateAddAccountSession(ClaudeAddAccountSession.Stage.AwaitingSignIn);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(ClaudeAddAccountDialog.IsVisibleFor(null, false, false), Is.False);
+            Assert.That(ClaudeAddAccountDialog.IsVisibleFor(null, true, false), Is.True);
+            Assert.That(ClaudeAddAccountDialog.IsVisibleFor(null, false, true), Is.True);
+            Assert.That(ClaudeAddAccountDialog.IsVisibleFor(awaiting, false, false), Is.True);
+            Assert.That(
+                ClaudeAddAccountDialog.ResolveMode(null, false),
+                Is.EqualTo(ClaudeAddAccountDialog.DialogMode.ConfirmRelogin)
+            );
+            Assert.That(
+                ClaudeAddAccountDialog.ResolveMode(awaiting, true),
+                Is.EqualTo(ClaudeAddAccountDialog.DialogMode.Working)
+            );
+            Assert.That(
+                ClaudeAddAccountDialog.ResolveMode(null, true),
+                Is.EqualTo(ClaudeAddAccountDialog.DialogMode.Working)
+            );
+        }
+    }
+
+    [Test]
+    public async Task ClaudePage_VerifiedIdentity_EnablesSaveCurrentAccount() {
+        await using ServiceProvider services = CreatePageServices(
+            new FakeClaudeAccountRepository(),
+            processStatus: IClaudeDesktopProcessController.ProcessStatus.Running
+        );
+
+        string html = await RenderAsync<ClaudePage>(services);
+
+        Assert.Multiple(() => {
+            Assert.That(html, Does.Contain("保存目前帳號"));
+            Assert.That(FindButtonTag(html, "保存目前帳號"), Does.Not.Contain("disabled"));
+        });
+    }
+
+    [Test]
+    public async Task ClaudePage_UnverifiedIdentity_DisablesSaveCurrentAccountWithReason() {
+        await using ServiceProvider services = CreatePageServices(
+            new FakeClaudeAccountRepository(),
+            profileOutcome: IClaudeOAuthClient.Outcome.Unauthorized
+        );
+
+        string html = await RenderAsync<ClaudePage>(services);
+
+        Assert.Multiple(() => {
+            Assert.That(FindButtonTag(html, "保存目前帳號"), Does.Contain("disabled"));
+            Assert.That(html, Does.Contain("Claude Desktop 目前的帳號驗證通過後，才能保存目前帳號。"));
+        });
+    }
+
+    [Test]
+    public async Task ClaudePage_IdleState_EnablesAddAccountAndSaveCurrentAccountAsync() {
+        await using ServiceProvider services = CreatePageServices(
+            new FakeClaudeAccountRepository(),
+            processStatus: IClaudeDesktopProcessController.ProcessStatus.Running
+        );
+
+        string html = await RenderAsync<ClaudePage>(services);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(FindButtonTag(html, "新增帳號"), Does.Not.Contain("disabled"));
+            Assert.That(FindButtonTag(html, "保存目前帳號"), Does.Not.Contain("disabled"));
+        }
+    }
+
+    [Test]
+    public async Task ClaudePage_StartAddAccountInProgress_DisablesAddAccountAndSaveCurrentAccountAsync() {
+        await using ServiceProvider services = CreatePageServices(
+            new FakeClaudeAccountRepository(),
+            processStatus: IClaudeDesktopProcessController.ProcessStatus.Running
+        );
+
+        BusyPageSnapshot busy = await CaptureBusyPageAsync(services, "StartAddAccountAsync");
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(FindButtonTag(busy.Html, "正在準備"), Does.Contain("disabled"));
+            Assert.That(FindButtonTag(busy.Html, "保存目前帳號"), Does.Contain("disabled"));
+            Assert.That(busy.Dialog.Visible, Is.True);
+            Assert.That(busy.Dialog.Mode, Is.EqualTo(ClaudeAddAccountDialog.DialogMode.Working));
+            Assert.That(busy.Dialog.IsSubmitting, Is.False);
+            Assert.That(busy.Dialog.IsCompleting, Is.False);
+            Assert.That(busy.Dialog.IsCancelling, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task ClaudePage_SaveCurrentAccountInProgress_DisablesAddAccountAndSaveCurrentAccountAsync() {
+        await using ServiceProvider services = CreatePageServices(
+            new FakeClaudeAccountRepository(),
+            processStatus: IClaudeDesktopProcessController.ProcessStatus.Running
+        );
+
+        BusyPageSnapshot busy = await CaptureBusyPageAsync(services, "SaveCurrentAccountAsync");
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(FindButtonTag(busy.Html, "新增帳號"), Does.Contain("disabled"));
+            Assert.That(FindButtonTag(busy.Html, "正在保存目前帳號"), Does.Contain("disabled"));
+            Assert.That(busy.Dialog.IsSubmitting, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task ClaudePage_ReloadInProgress_DisablesAddAccountAndSaveCurrentAccountAsync() {
+        await using ServiceProvider services = CreatePageServices(
+            new FakeClaudeAccountRepository(),
+            processStatus: IClaudeDesktopProcessController.ProcessStatus.Running
+        );
+
+        BusyPageSnapshot busy = await CaptureBusyPageAsync(services, "ReloadCurrentIdentityAsync");
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(FindButtonTag(busy.Html, "新增帳號"), Does.Contain("disabled"));
+            Assert.That(FindButtonTag(busy.Html, "保存目前帳號"), Does.Contain("disabled"));
+            Assert.That(busy.Dialog.IsSubmitting, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task ClaudePage_CompleteAddAccountInProgress_MarksDialogSubmittingAndCompletingAsync() {
+        FakeClaudeAccountRepository repository = new() {
+            AddAccountSession = CreateAddAccountSession(ClaudeAddAccountSession.Stage.AwaitingSignIn)
+        };
+        await using ServiceProvider services = CreatePageServices(repository);
+
+        BusyPageSnapshot busy = await CaptureBusyPageAsync(services, "CompleteAddAccountAsync");
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(FindButtonTag(busy.Html, "新增帳號"), Does.Contain("disabled"));
+            Assert.That(busy.Dialog.Visible, Is.True);
+            Assert.That(busy.Dialog.Mode, Is.EqualTo(ClaudeAddAccountDialog.DialogMode.Working));
+            Assert.That(busy.Dialog.IsSubmitting, Is.True);
+            Assert.That(busy.Dialog.IsCompleting, Is.True);
+            Assert.That(busy.Dialog.IsCancelling, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task ClaudePage_CancelAddAccountInProgress_MarksDialogSubmittingAndCancellingAsync() {
+        FakeClaudeAccountRepository repository = new() {
+            AddAccountSession = CreateAddAccountSession(ClaudeAddAccountSession.Stage.AwaitingSignIn)
+        };
+        await using ServiceProvider services = CreatePageServices(repository);
+
+        BusyPageSnapshot busy = await CaptureBusyPageAsync(services, "CancelAddAccountAsync");
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(FindButtonTag(busy.Html, "新增帳號"), Does.Contain("disabled"));
+            Assert.That(busy.Dialog.Visible, Is.True);
+            Assert.That(busy.Dialog.Mode, Is.EqualTo(ClaudeAddAccountDialog.DialogMode.Working));
+            Assert.That(busy.Dialog.IsSubmitting, Is.True);
+            Assert.That(busy.Dialog.IsCancelling, Is.True);
+            Assert.That(busy.Dialog.IsCompleting, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task ClaudePage_CancelRestoredSessionButTerminalWriteFails_ShowsNotRecordedMessageOnlyAsync() {
+        FakeClaudeAccountRepository repository = new() {
+            AddAccountSession = CreateAddAccountSession(ClaudeAddAccountSession.Stage.Restored),
+            ThrowOnAddAccountSessionStage = ClaudeAddAccountSession.Stage.Cancelled
+        };
+        await using ServiceProvider services = CreatePageServices(repository);
+
+        BusyPageSnapshot done = await CaptureBusyPageAsync(services, "CancelAddAccountAsync");
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(
+                done.AfterDialog.StatusMessage,
+                Is.EqualTo("已還原原本的登入資料，但無法記錄新增帳號已結束，請重新載入後再按「取消」。")
+            );
+            Assert.That(done.AfterDialog.StatusSeverity, Is.EqualTo(Severity.Warning));
+            Assert.That(done.AfterHtml, Does.Not.Contain("無法完成新增帳號作業"));
+            Assert.That(done.AfterDialog.IsSubmitting, Is.False);
+        }
+    }
+
+    private sealed record BusyPageSnapshot(
+        string Html,
+        DialogState Dialog,
+        string AfterHtml,
+        DialogState AfterDialog
+    );
+
+    private sealed record DialogState(
+        bool Visible,
+        ClaudeAddAccountDialog.DialogMode Mode,
+        bool IsSubmitting,
+        bool IsCompleting,
+        bool IsCancelling,
+        string? StatusMessage,
+        Severity StatusSeverity
+    );
+
+    private static DialogState ReadDialogState(ClaudeAddAccountDialog dialog) {
+        return new(
+            dialog.Visible,
+            dialog.Mode,
+            dialog.IsSubmitting,
+            dialog.IsCompleting,
+            dialog.IsCancelling,
+            dialog.StatusMessage,
+            dialog.StatusSeverity
+        );
+    }
+
+    private static async Task<BusyPageSnapshot> CaptureBusyPageAsync(ServiceProvider services, string methodName) {
+        await using HtmlRenderer renderer = new(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<MudThemeProvider>());
+        await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<MudPopoverProvider>());
+        await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<MudDialogProvider>());
+        await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<MudSnackbarProvider>());
+        HtmlRootComponent root = await renderer.Dispatcher.InvokeAsync(() => renderer.BeginRenderingComponent<ClaudePage>());
+        await root.QuiescenceTask.WaitAsync(TimeSpan.FromSeconds(5));
+        RecordingComponentActivator activator = services.GetRequiredService<RecordingComponentActivator>();
+        ClaudePage page = (ClaudePage)activator.GetPage<ClaudePage>();
+        ClaudeAddAccountDialog dialog = activator.Dialog!;
+        ClaudeOperationGate.Lease lease = await services.GetRequiredService<ClaudeOperationGate>()
+            .EnterAsync(CancellationToken.None);
+        Task? operation = null;
+        try {
+            MethodInfo method = typeof(ClaudePage).GetMethod(methodName, BindingFlags.Instance | BindingFlags.NonPublic)!;
+            EventCallback callback = new(page, (Func<Task>)(() => (Task)method.Invoke(page, null)!));
+            operation = renderer.Dispatcher.InvokeAsync(() => callback.InvokeAsync());
+            string busyHtml = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
+            DialogState busyDialog = await renderer.Dispatcher.InvokeAsync(() => ReadDialogState(dialog));
+            await lease.DisposeAsync();
+            await operation.WaitAsync(TimeSpan.FromSeconds(10));
+            string afterHtml = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
+            DialogState afterDialog = await renderer.Dispatcher.InvokeAsync(() => ReadDialogState(dialog));
+            return new(busyHtml, busyDialog, afterHtml, afterDialog);
+        } finally {
+            await lease.DisposeAsync();
+            if (operation is not null) {
+                try {
+                    await operation.WaitAsync(TimeSpan.FromSeconds(10));
+                } catch (Exception) {
+                }
+            }
+        }
+    }
+
+    private static string FindButtonTag(string html, string label) {
+        foreach (string segment in html.Split("<button", StringSplitOptions.None).Skip(1)) {
+            int end = segment.IndexOf("</button>", StringComparison.Ordinal);
+            string content = end < 0 ? segment : segment[..end];
+            if (content.Contains(label, StringComparison.Ordinal)) {
+                return content[..content.IndexOf('>')];
+            }
+        }
+
+        throw new AssertionException($"Button '{label}' was not rendered.");
+    }
+
+    private static ClaudeAddAccountSession CreateAddAccountSession(ClaudeAddAccountSession.Stage stage) {
+        return new(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            ClaudeTestData.Installation.InstallationId,
+            ClaudeTestData.Installation.DataRootFingerprint,
+            ClaudeTestData.Binding,
+            null,
+            null,
+            null,
+            stage,
+            stage == ClaudeAddAccountSession.Stage.RecoveryRequired
+                ? ClaudeAddAccountSession.Stage.CancelStarted
+                : null,
+            ClaudeTestData.Now.AddMinutes(-1),
+            ClaudeTestData.Now,
+            null
+        );
     }
 
     [Test]
@@ -767,7 +1165,12 @@ public sealed class ClaudeComponentRenderTests {
         return await RenderAsync<TComponent>(serviceProvider, parameters);
     }
 
-    private static async Task<string> RenderDialogAsync(IDictionary<string, object?> parameters) {
+    private static Task<string> RenderDialogAsync(IDictionary<string, object?> parameters) {
+        return RenderDialogAsync<ClaudeSwitchConfirmationDialog>(parameters);
+    }
+
+    private static async Task<string> RenderDialogAsync<TDialog>(IDictionary<string, object?> parameters)
+        where TDialog : ComponentBase {
         await using ServiceProvider serviceProvider = AddClaudeComponentRenderingServices(new ServiceCollection())
             .BuildServiceProvider();
         await using HtmlRenderer renderer = new(serviceProvider, serviceProvider.GetRequiredService<ILoggerFactory>());
@@ -783,7 +1186,7 @@ public sealed class ClaudeComponentRenderTests {
             }
 
             await serviceProvider.GetRequiredService<IDialogService>()
-                .ShowAsync<ClaudeSwitchConfirmationDialog>(null, dialogParameters);
+                .ShowAsync<TDialog>(null, dialogParameters);
 
             string html = string.Concat(
                 themeProvider.ToHtmlString(),
@@ -825,13 +1228,14 @@ public sealed class ClaudeComponentRenderTests {
         bool throwOnCleanup = false,
         IClaudeDesktopProcessController.ProcessStatus processStatus = IClaudeDesktopProcessController.ProcessStatus.NotRunning,
         FakeQuotaRepository? quotaRepository = null,
-        FakeInstallationLocator? installationLocator = null
+        FakeInstallationLocator? installationLocator = null,
+        IClaudeOAuthClient.Outcome profileOutcome = IClaudeOAuthClient.Outcome.Success
     ) {
         TestClock clock = new();
         installationLocator ??= new();
         FakeDesktopProfileStore profileStore = new();
         FakeProcessController processController = new(processStatus);
-        FakeOAuthClient oauthClient = new();
+        FakeOAuthClient oauthClient = new() { ProfileOutcome = profileOutcome };
         FakeIdentityFingerprinter identityFingerprinter = new();
         ClaudeOperationGate operationGate = new(new ExclusiveOperationCoordinator());
         quotaRepository ??= new();
@@ -844,6 +1248,17 @@ public sealed class ClaudeComponentRenderTests {
             profileStore,
             oauthClient,
             identityFingerprinter,
+            operationGate,
+            clock
+        );
+        ClaudeAddAccountService addAccounts = new(
+            accountRepository,
+            installationLocator,
+            processController,
+            profileStore,
+            oauthClient,
+            identityFingerprinter,
+            accounts,
             operationGate,
             clock
         );
@@ -870,6 +1285,7 @@ public sealed class ClaudeComponentRenderTests {
         return AddClaudeComponentRenderingServices(new ServiceCollection())
             .AddSingleton(oauthClient)
             .AddSingleton(accounts)
+            .AddSingleton(addAccounts)
             .AddSingleton(switches)
             .AddSingleton(quotas)
             .AddSingleton(operationGate)
@@ -928,7 +1344,12 @@ public sealed class ClaudeComponentRenderTests {
 
         public ClaudeSwitchTransaction? Transaction { get; set; }
 
+        public ClaudeAddAccountSession? AddAccountSession { get; set; }
+
         public bool ThrowOnCatalogLoad { get; init; }
+
+        public ClaudeAddAccountSession.Stage? ThrowOnAddAccountSessionStage { get; init; }
+
         public ClaudeAccountProfile.DesktopSnapshot? DesktopSnapshot { get; init; }
 
         public Task<IClaudeAccountRepository.Snapshot> LoadProfilesAsync(CancellationToken cancellationToken) {
@@ -987,6 +1408,21 @@ public sealed class ClaudeComponentRenderTests {
         public Task SaveSwitchTransactionAsync(ClaudeSwitchTransaction transaction, CancellationToken cancellationToken) {
             cancellationToken.ThrowIfCancellationRequested();
             Transaction = transaction;
+            return Task.CompletedTask;
+        }
+
+        public Task<ClaudeAddAccountSession?> LoadAddAccountSessionAsync(CancellationToken cancellationToken) {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(AddAccountSession);
+        }
+
+        public Task SaveAddAccountSessionAsync(ClaudeAddAccountSession session, CancellationToken cancellationToken) {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (session.CurrentStage == ThrowOnAddAccountSessionStage) {
+                throw new IOException("Synthetic fixture journal write failure.");
+            }
+
+            AddAccountSession = session;
             return Task.CompletedTask;
         }
     }
@@ -1157,6 +1593,16 @@ public sealed class ClaudeComponentRenderTests {
             return Task.CompletedTask;
         }
 
+        public Task PrepareClearAuthAsync(
+            IClaudeDesktopInstallationLocator.Installation installation,
+            Guid transactionId,
+            CancellationToken cancellationToken
+        ) {
+            cancellationToken.ThrowIfCancellationRequested();
+            prepared.Add(transactionId, currentSnapshot);
+            return Task.CompletedTask;
+        }
+
         public Task ApplyRestoreAsync(
             IClaudeDesktopInstallationLocator.Installation installation,
             Guid transactionId,
@@ -1258,11 +1704,18 @@ public sealed class ClaudeComponentRenderTests {
 
     private sealed class FakeOAuthClient : IClaudeOAuthClient {
         public int UsageCallCount { get; private set; }
+
+        public IClaudeOAuthClient.Outcome ProfileOutcome { get; init; } = IClaudeOAuthClient.Outcome.Success;
+
         public Task<IClaudeOAuthClient.ProfileResult> GetProfileAsync(
             string bearerToken,
             CancellationToken cancellationToken
         ) {
             cancellationToken.ThrowIfCancellationRequested();
+            if (ProfileOutcome != IClaudeOAuthClient.Outcome.Success) {
+                return Task.FromResult(new IClaudeOAuthClient.ProfileResult(ProfileOutcome, null, null, null, null, null));
+            }
+
             return Task.FromResult(new IClaudeOAuthClient.ProfileResult(
                 IClaudeOAuthClient.Outcome.Success,
                 "account-alpha",
@@ -1349,10 +1802,16 @@ public sealed class ClaudeComponentRenderTests {
     private sealed class RecordingComponentActivator(IServiceProvider services) : IComponentActivator {
         private IComponent? page;
 
+        public ClaudeAddAccountDialog? Dialog { get; private set; }
+
         public IComponent CreateInstance(Type componentType) {
             IComponent component = (IComponent)ActivatorUtilities.CreateInstance(services, componentType);
             if (component is ClaudePage or CodexPage) {
                 page = component;
+            }
+
+            if (component is ClaudeAddAccountDialog dialog) {
+                Dialog = dialog;
             }
 
             return component;
