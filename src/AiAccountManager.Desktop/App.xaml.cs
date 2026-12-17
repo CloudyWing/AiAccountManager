@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
+using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Application.Notifications;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,21 +16,33 @@ public partial class App : System.Windows.Application {
     private readonly string? webViewDataDirectory;
     private readonly bool startMinimized;
     private readonly ActivationRelay? activationRelay;
+    private readonly IReadOnlyList<string>? startupArguments;
     private ITrayService? tray;
     private SettingsService? settings;
     private INotificationSink? notifications;
     private TrayLifecycleCoordinator? trayLifecycle;
+    private RenderFailureRecovery? renderFailureRecovery;
+    private UiThreadWatchdog? uiThreadWatchdog;
+    private volatile Func<bool>? isMainWindowHiddenOrMinimized;
+    private volatile Func<bool>? isMainWindowExitRequestedOrClosing;
 
     private App() {
         InitializeComponent();
     }
 
-    public App(IHost host, string webViewDataDirectory, bool startMinimized = false, ActivationRelay? activationRelay = null) {
+    public App(
+        IHost host,
+        string webViewDataDirectory,
+        bool startMinimized = false,
+        ActivationRelay? activationRelay = null,
+        IReadOnlyList<string>? startupArguments = null
+    ) {
         this.host = host ?? throw new ArgumentNullException(nameof(host));
         ArgumentException.ThrowIfNullOrWhiteSpace(webViewDataDirectory);
         this.webViewDataDirectory = Path.GetFullPath(webViewDataDirectory);
         this.startMinimized = startMinimized;
         this.activationRelay = activationRelay;
+        this.startupArguments = startupArguments;
         InitializeComponent();
     }
 
@@ -41,6 +55,7 @@ public partial class App : System.Windows.Application {
             Dispatcher.ShutdownStarted += (_, _) => renderProbe.RecordEvent("dispatcher.shutdown.started");
             Dispatcher.ShutdownFinished += (_, _) => renderProbe.RecordEvent("dispatcher.shutdown.finished");
         }
+        renderFailureRecovery = CreateRenderFailureRecovery(startupArguments ?? e.Args, renderProbe);
         DispatcherUnhandledException += OnDispatcherUnhandledException;
 
         try {
@@ -68,6 +83,8 @@ public partial class App : System.Windows.Application {
             renderProbe?.RecordEvent("main-window.create.started");
             MainWindow mainWindow = new(applicationHost, applicationHost.Services, profileDirectory);
             MainWindow = mainWindow;
+            isMainWindowHiddenOrMinimized = () => mainWindow.IsHiddenOrMinimized;
+            isMainWindowExitRequestedOrClosing = () => mainWindow.IsExitRequestedOrClosing;
             settings = settingsService;
             tray = applicationHost.Services.GetRequiredService<ITrayService>();
             trayLifecycle = new(tray, () => OnTrayOpen(this, EventArgs.Empty), () => OnTrayExit(this, EventArgs.Empty));
@@ -84,6 +101,7 @@ public partial class App : System.Windows.Application {
                 MessageBox.Show(mainWindow, "無法顯示系統匣圖示，視窗仍保持開啟。", AppIdentity.DisplayName, MessageBoxButton.OK, MessageBoxImage.Error);
             }
             renderProbe?.RecordEvent("main-window.show.completed", "success");
+            StartUiThreadWatchdog();
         } catch (OperationCanceledException exception) {
             renderProbe?.RecordEvent("application.startup.cancelled", "failure", exception: exception);
             ShowStartupFailure();
@@ -96,6 +114,7 @@ public partial class App : System.Windows.Application {
     }
 
     protected override void OnExit(ExitEventArgs e) {
+        uiThreadWatchdog?.Dispose();
         activationRelay?.Detach();
         StartupRenderProbe? renderProbe = host?.Services.GetService<StartupRenderProbe>();
         renderProbe?.RecordEvent("application.exit.entered");
@@ -124,6 +143,47 @@ public partial class App : System.Windows.Application {
         if (!e.Handled && MainWindow is MainWindow window && window.TrySwallowRenderException(e.Exception)) {
             e.Handled = true;
         }
+
+        // 繪圖執行緒失效後同一程序無法復原，改為換新程序；重啟只會執行一次，之後的同類例外一律吞下。
+        if (RenderFailureRecovery.IsRenderFailure(e.Exception)) {
+            e.Handled = true;
+            renderFailureRecovery?.RequestRestart("exception");
+        }
+    }
+
+    private RenderFailureRecovery? CreateRenderFailureRecovery(IReadOnlyList<string> args, StartupRenderProbe? renderProbe) {
+        string webViewDirectory = webViewDataDirectory ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "AiAccountManager",
+            "data",
+            "webview2"
+        );
+        string trimmed = Path.TrimEndingDirectorySeparator(webViewDirectory);
+        string dataRoot = Path.GetDirectoryName(trimmed) ?? trimmed;
+        ExclusiveOperationCoordinator? coordinator = host?.Services.GetService<ExclusiveOperationCoordinator>();
+        WebViewRecoveryLog recoveryLog = new(dataRoot, probe: renderProbe);
+        return new RenderFailureRecovery(
+            dataRoot,
+            args,
+            recoveryLog.Write,
+            () => coordinator?.HasActiveOperations == true,
+            () => isMainWindowHiddenOrMinimized?.Invoke(),
+            isShutdownRequested: () => isMainWindowExitRequestedOrClosing?.Invoke() == true
+        );
+    }
+
+    private void StartUiThreadWatchdog() {
+        // 中斷點停住 UI 執行緒屬於正常除錯行為，不啟動監看以免誤觸重啟。
+        RenderFailureRecovery? recovery = renderFailureRecovery;
+        if (recovery is null || Debugger.IsAttached) {
+            return;
+        }
+
+        uiThreadWatchdog = new UiThreadWatchdog(
+            UiThreadWatchdog.CreateDispatcherProbe(Dispatcher),
+            () => recovery.RequestRestart("ui-thread-hang")
+        );
+        uiThreadWatchdog.Start();
     }
 
     private void OnTrayOpen(object? sender, EventArgs e) {

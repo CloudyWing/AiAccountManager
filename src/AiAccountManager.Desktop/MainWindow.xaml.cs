@@ -37,12 +37,13 @@ public partial class MainWindow : Window {
     private readonly WebViewRebuildScheduler rebuildScheduler;
     private readonly DispatcherTimer rebuildTimer;
     private BlazorWebView currentWebView;
-    private bool closeAllowed;
-    private bool closeInProgress;
-    private bool exitRequested;
+    private volatile bool closeAllowed;
+    private volatile bool closeInProgress;
+    private volatile bool exitRequested;
     private bool rebuilding;
     private string? pendingRebuildReason;
-    private bool windowClosed;
+    private volatile bool windowClosed;
+    private volatile bool hiddenOrMinimized = true;
 
     public MainWindow(IHost host, IServiceProvider services, string webViewDataDirectory) {
         this.host = host;
@@ -70,6 +71,8 @@ public partial class MainWindow : Window {
             Closed += OnClosed;
         }
         Closed += OnWindowClosed;
+        IsVisibleChanged += (_, _) => UpdateHiddenOrMinimized();
+        StateChanged += (_, _) => UpdateHiddenOrMinimized();
         SystemEvents.SessionSwitch += OnSessionSwitch;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
@@ -79,6 +82,16 @@ public partial class MainWindow : Window {
         currentWebView = CreateWebView();
         webViewHost.Children.Add(currentWebView);
     }
+
+    /// <summary>
+    /// 取得視窗最後已知狀態是否為隱藏或最小化，可由任何執行緒讀取。
+    /// </summary>
+    internal bool IsHiddenOrMinimized => hiddenOrMinimized;
+
+    /// <summary>
+    /// 取得使用者是否已要求結束，或關閉流程是否進行中，可由任何執行緒讀取。
+    /// </summary>
+    internal bool IsExitRequestedOrClosing => exitRequested || closeInProgress || closeAllowed || windowClosed;
 
     /// <summary>
     /// 透過正常關閉流程結束應用程式。
@@ -139,6 +152,10 @@ public partial class MainWindow : Window {
             }
             await Task.Delay(100);
         }
+    }
+
+    private void UpdateHiddenOrMinimized() {
+        hiddenOrMinimized = !IsVisible || WindowState == WindowState.Minimized;
     }
 
     private static string ResolveDataRoot(string webViewDirectory) {
