@@ -9,6 +9,13 @@ namespace CloudyWing.AiAccountManager.Application.Claude;
 /// 執行 Claude Desktop 帳號切換、durable journal 與失敗回復。
 /// </summary>
 public sealed class ClaudeDesktopSwitchService {
+    private const string TargetIdentityUnverifiedCode = "target_identity_unverified";
+    private const string OtherAccountDetail = "other_account";
+    private const string UnknownDetail = "unknown";
+    private const string TargetIdentityMismatchMessage = "目標帳號與保存時的身分不一致，請重新保存。";
+    private const string ReauthenticationRequiredMessage
+        = "目標帳號保存的登入資料已失效，請在 Claude Desktop 登入此帳號後重新保存。在 Claude Desktop 登出會使保存的登入資料失效。";
+
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(20);
     private readonly IClaudeAccountRepository accountRepository;
     private readonly IClaudeDesktopInstallationLocator installationLocator;
@@ -356,7 +363,11 @@ public sealed class ClaudeDesktopSwitchService {
             ClaudeDesktopIdentityReader.Result targetIdentity = await identityReader
                 .ReadAsync(locateResult.Installation, catalog.Profiles, operationCancellationToken);
             if (!MatchesProfile(targetIdentity, targetProfile)) {
-                throw new SwitchOperationException("target_identity_unverified");
+                // Verified 但不是目標帳號時沒有身分讀取失敗原因，以 other_account 區分。
+                string detail = targetIdentity.Status == ClaudeAccountService.IdentityStatus.Verified
+                    ? OtherAccountDetail
+                    : targetIdentity.FailureDetail ?? UnknownDetail;
+                throw new SwitchOperationException(TargetIdentityUnverifiedCode + ":" + detail);
             }
 
             transaction = await SaveStageAsync(
@@ -658,15 +669,15 @@ public sealed class ClaudeDesktopSwitchService {
         }
 
         SavedProfileVerification targetVerification = await VerifySavedProfileAsync(
+            locateResult.Installation,
+            catalog.Profiles,
             targetProfile,
             targetSnapshot,
             cancellationToken
         );
         if (!targetVerification.Verified) {
             return SwitchPreview.Failed(
-                targetVerification.ReauthenticationRequired
-                    ? PreviewOutcome.ReauthenticationRequired
-                    : PreviewOutcome.TargetIdentityMismatch,
+                targetVerification.Outcome,
                 sourceProfile,
                 targetProfile,
                 historyService is not null,
@@ -723,6 +734,8 @@ public sealed class ClaudeDesktopSwitchService {
     }
 
     private async Task<SavedProfileVerification> VerifySavedProfileAsync(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        IReadOnlyList<ClaudeAccountProfile> profiles,
         ClaudeAccountProfile profile,
         ClaudeAccountProfile.DesktopSnapshot snapshot,
         CancellationToken cancellationToken
@@ -731,44 +744,36 @@ public sealed class ClaudeDesktopSwitchService {
         try {
             candidates = profileStore.GetTokenCandidates(snapshot);
         } catch (Exception) {
-            return new(false, true, "目標帳號的登入已失效，請重新登入並保存。");
+            return new(false, PreviewOutcome.ReauthenticationRequired, ReauthenticationRequiredMessage);
         }
 
         if (candidates.Count == 0) {
-            return new(false, true, "目標帳號的登入已失效，請重新登入並保存。");
+            return new(false, PreviewOutcome.ReauthenticationRequired, ReauthenticationRequiredMessage);
         }
 
-        bool hadUnauthorized = false;
-        bool hadForbidden = false;
-        foreach (IClaudeDesktopProfileStore.TokenCandidate candidate in candidates) {
-            IClaudeOAuthClient.ProfileResult result;
-            try {
-                result = await oauthClient.GetProfileAsync(candidate.AccessToken, cancellationToken);
-            } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
-                throw;
-            } catch (Exception) {
-                continue;
-            }
-
-            if (result.Outcome == IClaudeOAuthClient.Outcome.Unauthorized) {
-                hadUnauthorized = true;
-                continue;
-            }
-
-            if (result.Outcome == IClaudeOAuthClient.Outcome.Forbidden) {
-                hadForbidden = true;
-                continue;
-            }
-
-            if (result.Outcome == IClaudeOAuthClient.Outcome.Success
-                && SameIdentity(profile.AccountUuid, profile.OrganizationUuid, result.AccountUuid, result.OrganizationUuid)) {
-                return new(true, false, "目標帳號的身分已確認。");
-            }
+        // 與啟動後的身分判斷使用同一套規則，預覽放行的快照才不會在啟動後被判為無法驗證。
+        ClaudeDesktopIdentityReader.Result identity = await identityReader.EvaluateAsync(
+            installation,
+            profiles,
+            snapshot.LastKnownAccountUuid,
+            candidates,
+            cancellationToken
+        );
+        if (MatchesProfile(identity, profile)) {
+            return new(true, PreviewOutcome.Ready, "目標帳號的身分已確認。");
         }
 
-        return hadUnauthorized || hadForbidden
-            ? new(false, true, "目標帳號的登入已失效，請重新登入並保存。")
-            : new(false, false, "目標帳號與保存時的身分不一致，請重新保存。");
+        if (identity.Status == ClaudeAccountService.IdentityStatus.Verified) {
+            return new(false, PreviewOutcome.TargetIdentityMismatch, TargetIdentityMismatchMessage);
+        }
+
+        return identity.FailureDetail switch {
+            ClaudeDesktopIdentityReader.RejectedDetail
+                => new(false, PreviewOutcome.ReauthenticationRequired, ReauthenticationRequiredMessage),
+            ClaudeDesktopIdentityReader.ApiErrorDetail
+                => new(false, PreviewOutcome.TargetIdentityUnavailable, "目前無法確認目標帳號的身分，請稍後再試。"),
+            _ => new(false, PreviewOutcome.TargetIdentityMismatch, TargetIdentityMismatchMessage)
+        };
     }
 
     private async Task<SwitchResult> RetryCommittedCleanupAsync(
@@ -1219,8 +1224,12 @@ public sealed class ClaudeDesktopSwitchService {
                 CancellationToken.None
             );
             StateChanged?.Invoke(this, EventArgs.Empty);
+            // 保存的正向失敗代碼優先於本次傳入的代碼，與 journal 的 SwitchFailureCode 語意一致。
+            string? forwardFailureCode = ResolveSwitchFailureCode(transaction, failureCode);
             return new(SwitchOutcome.FailedRolledBack, rolledBack,
-                "Claude 帳號切換失敗，原來源帳號已還原並重新驗證。");
+                forwardFailureCode == TargetIdentityUnverifiedCode + ":" + ClaudeDesktopIdentityReader.RejectedDetail
+                    ? "目標帳號保存的登入資料已失效，已還原原帳號。請在 Claude Desktop 登入目標帳號後重新保存。"
+                    : "Claude 帳號切換失敗，原來源帳號已還原並重新驗證。");
         } catch (Exception exception) {
             return await RecordRecoveryRequiredAsync(journal, GetRollbackFailureCode(exception), failureCode);
         }
@@ -1495,6 +1504,9 @@ public sealed class ClaudeDesktopSwitchService {
         /// <summary>目標 profile 身分無法通過 profile API 驗證。</summary>
         TargetIdentityMismatch,
 
+        /// <summary>目標 profile 身分目前無法透過 profile API 確認。</summary>
+        TargetIdentityUnavailable,
+
         /// <summary>目標 profile token 需要重新驗證。</summary>
         ReauthenticationRequired,
 
@@ -1614,7 +1626,7 @@ public sealed class ClaudeDesktopSwitchService {
         string Message
     );
 
-    private sealed record SavedProfileVerification(bool Verified, bool ReauthenticationRequired, string Message);
+    private sealed record SavedProfileVerification(bool Verified, PreviewOutcome Outcome, string Message);
 
     private enum LiveIdentity {
         /// <summary>身分已驗證且是來源帳號。</summary>

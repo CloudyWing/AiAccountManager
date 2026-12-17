@@ -686,6 +686,8 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
 
     public Action? OnClose { get; set; }
 
+    public Action? OnLaunch { get; set; }
+
     public List<string> Operations { get; } = [];
 
     public int CloseCallCount { get; private set; }
@@ -746,6 +748,8 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
         if (ThrowOnLaunch) {
             throw new IOException("Synthetic launch failure.");
         }
+
+        OnLaunch?.Invoke();
 
         Status = IClaudeDesktopProcessController.ProcessStatus.Running;
         return Task.CompletedTask;

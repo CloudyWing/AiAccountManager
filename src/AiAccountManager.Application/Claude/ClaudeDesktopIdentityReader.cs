@@ -5,6 +5,13 @@ using CloudyWing.AiAccountManager.Application.Security;
 namespace CloudyWing.AiAccountManager.Application.Claude;
 
 internal sealed class ClaudeDesktopIdentityReader {
+    internal const string NoAccountUuidDetail = "no_account_uuid";
+    internal const string NoTokenDetail = "no_token";
+    internal const string RejectedDetail = "rejected";
+    internal const string MultipleIdentitiesDetail = "multiple_identities";
+    internal const string ApiErrorDetail = "api_error";
+    internal const string MismatchDetail = "mismatch";
+
     private readonly IClaudeDesktopProfileStore profileStore;
     private readonly IClaudeOAuthClient oauthClient;
     private readonly IIdentityFingerprinter identityFingerprinter;
@@ -30,12 +37,32 @@ internal sealed class ClaudeDesktopIdentityReader {
         IClaudeDesktopProfileStore.ReadResult readResult = await profileStore
             .ReadCurrentAsync(installation, cancellationToken);
 
+        return await EvaluateAsync(
+            installation,
+            profiles,
+            readResult.LastKnownAccountUuid,
+            readResult.TokenCandidates,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// 依帳號 UUID 與 token 候選向 profile API 核對身分，供 live 設定與已保存快照共用同一套判定規則。
+    /// </summary>
+    internal async Task<Result> EvaluateAsync(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        IReadOnlyList<ClaudeAccountProfile> profiles,
+        string? lastKnownAccountUuid,
+        IReadOnlyList<IClaudeDesktopProfileStore.TokenCandidate> tokenCandidates,
+        CancellationToken cancellationToken
+    ) {
         Result CreateResult(
             ClaudeAccountService.IdentityStatus status,
             string? accountUuid,
             string? organizationUuid,
             string? maskedEmail,
             string? message,
+            string? failureDetail = null,
             IClaudeDesktopProfileStore.TokenCandidate? verifiedToken = null,
             ClaudeAccountProfile? matchedProfile = null
         ) {
@@ -45,30 +72,33 @@ internal sealed class ClaudeDesktopIdentityReader {
                 organizationUuid,
                 maskedEmail,
                 message,
-                readResult.LastKnownAccountUuid,
-                readResult.TokenCandidates,
+                lastKnownAccountUuid,
+                tokenCandidates,
                 verifiedToken,
-                matchedProfile
+                matchedProfile,
+                failureDetail
             );
         }
 
-        if (string.IsNullOrWhiteSpace(readResult.LastKnownAccountUuid)) {
+        if (string.IsNullOrWhiteSpace(lastKnownAccountUuid)) {
             return CreateResult(
                 ClaudeAccountService.IdentityStatus.Mismatch,
                 null,
                 null,
                 null,
-                "Claude Desktop 設定沒有可核對的帳號 UUID。"
+                "Claude Desktop 設定沒有可核對的帳號 UUID。",
+                NoAccountUuidDetail
             );
         }
 
-        if (readResult.TokenCandidates.Count == 0) {
+        if (tokenCandidates.Count == 0) {
             return CreateResult(
                 ClaudeAccountService.IdentityStatus.ReauthenticationRequired,
                 null,
                 null,
                 null,
-                "請在 Claude Desktop 重新登入。"
+                "請在 Claude Desktop 重新登入。",
+                NoTokenDetail
             );
         }
 
@@ -78,7 +108,7 @@ internal sealed class ClaudeDesktopIdentityReader {
         bool receivedIdentityMismatch = false;
         Dictionary<string, VerifiedCandidate> verifiedCandidates = new(StringComparer.OrdinalIgnoreCase);
         HashSet<string> evaluatedTokens = new(StringComparer.Ordinal);
-        foreach (IClaudeDesktopProfileStore.TokenCandidate tokenCandidate in readResult.TokenCandidates) {
+        foreach (IClaudeDesktopProfileStore.TokenCandidate tokenCandidate in tokenCandidates) {
             cancellationToken.ThrowIfCancellationRequested();
             if (!evaluatedTokens.Add(tokenCandidate.AccessToken)) {
                 continue;
@@ -120,7 +150,7 @@ internal sealed class ClaudeDesktopIdentityReader {
             }
 
             if (!string.Equals(
-                readResult.LastKnownAccountUuid,
+                lastKnownAccountUuid,
                 profileResult.AccountUuid,
                 StringComparison.OrdinalIgnoreCase
             )) {
@@ -155,11 +185,19 @@ internal sealed class ClaudeDesktopIdentityReader {
                 verified.OrganizationUuid,
                 verified.MaskedEmail,
                 null,
+                null,
                 verified.TokenCandidate,
                 verified.MatchedProfile
             );
         }
 
+        string failureDetail = receivedUnauthorized || receivedForbidden
+            ? RejectedDetail
+            : verifiedCandidates.Count > 1
+                ? MultipleIdentitiesDetail
+                : receivedApiError
+                    ? ApiErrorDetail
+                    : MismatchDetail;
         bool identityIsAmbiguous = verifiedCandidates.Count > 1
             || (verifiedCandidates.Count > 0 && (receivedUnauthorized || receivedForbidden || receivedApiError));
         if (identityIsAmbiguous) {
@@ -168,7 +206,8 @@ internal sealed class ClaudeDesktopIdentityReader {
                 null,
                 null,
                 null,
-                "無法確認目前的 Claude 帳號，請在 Desktop 完成登入後重新讀取身分。"
+                "無法確認目前的 Claude 帳號，請在 Desktop 完成登入後重新讀取身分。",
+                failureDetail
             );
         }
 
@@ -185,7 +224,7 @@ internal sealed class ClaudeDesktopIdentityReader {
             _ => "目前無法確認 Claude Desktop 帳號，請稍後再試。"
         };
 
-        return CreateResult(status, null, null, null, message);
+        return CreateResult(status, null, null, null, message, failureDetail);
     }
 
     internal static bool HasMatchingBinding(
@@ -356,7 +395,8 @@ internal sealed class ClaudeDesktopIdentityReader {
         string? LastKnownAccountUuid,
         IReadOnlyList<IClaudeDesktopProfileStore.TokenCandidate> TokenCandidates,
         IClaudeDesktopProfileStore.TokenCandidate? VerifiedToken = null,
-        ClaudeAccountProfile? MatchedProfile = null
+        ClaudeAccountProfile? MatchedProfile = null,
+        string? FailureDetail = null
     );
 
     private sealed record VerifiedCandidate(
