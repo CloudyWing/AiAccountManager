@@ -1,0 +1,979 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>desktop 元件樣本</title>
+  <!--
+    靜態樣本頁，對應 ui-style-baseline.md。
+    1. 無 JavaScript、無外部資源，可直接以 file:// 開啟。
+    2. 區塊 A 的 --mud-palette-* 變數由 Components/App.razor:46-61 的淺色 Palette 值宣告，
+       變數名稱沿用 MudThemeProvider 的輸出命名。success、warning、error、info 在原始碼中沒有色碼，
+       本頁不宣告，依賴這四種色的外觀（額度條等級標籤）記為「靜態樣本無法重現」。
+    3. 區塊 B 為 wwwroot/css/app.css 全文逐行引用。
+    4. 區塊 C 為樣本頁自加的 sample- 前綴樣式，用來標示 MudBlazor 元件的位置，不是專案樣式。
+    5. MudBlazor 元件（MudButton、MudChip、MudAlert、MudPaper 外框、MudProgressLinear、MudTextField、
+       MudSelect、MudDialog、MudText 字級）的樣式來自 _content/MudBlazor/MudBlazor.min.css，
+       本機沒有可相對引用的副本，因此以標示區塊代替並註明原始 razor 位置。
+    6. 本頁只呈現淺色主題，沒有切換機制。
+  -->
+  <style>
+    /* 區塊 A：調色盤變數，值取自 Components/App.razor:46-61（淺色 Palette） */
+    :root {
+      --mud-palette-primary: #dc2626;
+      --mud-palette-primary-text: #ffffff;
+      --mud-palette-background: #ffffff;
+      --mud-palette-surface: #f6f6f7;
+      --mud-palette-text-primary: #1f2937;
+      --mud-palette-text-secondary: #4b5563;
+      --mud-palette-divider: rgba(176, 33, 33, .15);
+      --mud-palette-lines-default: #c2c2c4;
+    }
+
+    /* 區塊 B：wwwroot/css/app.css 全文 */
+
+    html,
+    body,
+    #app {
+      width: 100%;
+      min-width: 320px;
+      min-height: 100%;
+      margin: 0;
+    }
+
+    body {
+      font-family: Roboto, "Microsoft JhengHei UI", "Microsoft JhengHei", Helvetica, Arial, sans-serif;
+    }
+
+    .app-layout {
+      min-height: 100vh;
+    }
+
+    .app-title {
+      margin-inline-start: 0.5rem;
+    }
+
+    .main-content {
+      min-height: 100vh;
+    }
+
+    .page-container {
+      padding-block: 1.5rem;
+    }
+
+    .page-stack {
+      width: 100%;
+    }
+
+    .content-card {
+      display: grid;
+      gap: 1rem;
+      padding: 1.25rem;
+    }
+
+    .empty-state {
+      align-content: start;
+    }
+
+    .navigation-menu {
+      padding: 0.5rem;
+    }
+
+    .app-theme-light,
+    .app-theme-dark {
+      --aam-brand-claude: #d97757;
+      --aam-brand-agy: #4285F4;
+      --aam-brand-codex-bg: #ffffff;
+      --aam-brand-codex-fg: #000000;
+      --aam-nav-icon: #64748b;
+    }
+
+    .app-theme-dark {
+      --aam-brand-codex-bg: #000000;
+      --aam-brand-codex-fg: #ffffff;
+      --aam-nav-icon: #94a3b8;
+    }
+
+    .navigation-menu {
+      --mud-palette-drawer-icon: var(--aam-nav-icon);
+    }
+
+    .mud-button-root,
+    .mud-icon-button,
+    .mud-nav-link {
+      min-height: 44px;
+    }
+
+    .mud-button-root {
+      min-width: 44px;
+    }
+
+    .page-heading {
+      display: grid;
+      gap: 0.25rem;
+    }
+
+    .account-list-heading {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-block-end: -0.5rem;
+    }
+
+    .account-card {
+      position: relative;
+      border-inline-start: 4px solid transparent !important;
+      transition: border-color 120ms ease-in-out, box-shadow 120ms ease-in-out;
+    }
+
+    .account-card:hover {
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+    }
+
+    .account-card.is-current {
+      border-inline-start-color: var(--mud-palette-primary) !important;
+      background-color: var(--mud-palette-background);
+    }
+
+    .account-card-summary,
+    .account-card-details {
+      display: grid;
+      gap: 1rem;
+    }
+
+    .account-card-details {
+      padding-block-start: 1rem;
+      border-block-start: 1px dashed var(--mud-palette-divider);
+    }
+
+    .account-card-heading {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .account-card-identity {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .account-card-title {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.25rem 0.5rem;
+    }
+
+    .account-card-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 0.25rem;
+    }
+
+    .mud-dialog-actions.aam-dialog-actions {
+      padding-inline: 1.5rem;
+      padding-bottom: 1.5rem;
+    }
+
+    .mud-dialog .mud-dialog-title.aam-dialog-title {
+      border-block-end: 1px solid var(--mud-palette-divider);
+    }
+
+    .mud-dialog .mud-dialog-content.aam-dialog-content {
+      padding-block-start: 1rem;
+    }
+
+    .account-avatar {
+      position: relative;
+      display: inline-grid;
+      width: 2.5rem;
+      height: 2.5rem;
+      flex: 0 0 2.5rem;
+      place-items: center;
+      border-radius: 50%;
+      font-weight: 600;
+      font-size: 1.05rem;
+      color: var(--mud-palette-primary-text);
+      background-color: var(--mud-palette-primary);
+    }
+
+    .account-avatar-brand {
+      position: absolute;
+      inset-inline-end: 0;
+      inset-block-end: 0;
+      display: grid;
+      width: 40%;
+      height: 40%;
+      place-items: center;
+      border-radius: 50%;
+    }
+
+    .account-avatar-brand .mud-icon-root {
+      font-size: 0.8rem;
+    }
+
+    .account-avatar-brand-claude {
+      color: var(--aam-brand-claude);
+      background-color: var(--mud-palette-surface);
+    }
+
+    .account-avatar-brand-codex {
+      color: var(--aam-brand-codex-fg);
+      background-color: var(--aam-brand-codex-bg);
+    }
+
+    .account-avatar-brand-agy {
+      color: var(--aam-brand-agy);
+      background-color: #fff;
+    }
+
+    .account-avatar[data-provider="codex"] {
+      color: var(--mud-palette-background);
+      background-color: var(--mud-palette-text-primary);
+    }
+
+    .account-avatar-icon-only[data-provider="claude"] {
+      color: #fff;
+      background-color: var(--aam-brand-claude);
+    }
+
+    .account-avatar-icon-only[data-provider="codex"] {
+      color: var(--aam-brand-codex-fg);
+      background-color: var(--aam-brand-codex-bg);
+    }
+
+    .account-avatar-icon-only[data-provider="agy"] {
+      color: var(--aam-brand-agy);
+      background-color: #fff;
+    }
+
+    .account-quota-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+      gap: 0.75rem 1.5rem;
+    }
+
+    .quota-bar {
+      display: grid;
+      gap: 0.375rem;
+      min-width: 0;
+      padding: 0.75rem;
+      border-radius: 8px;
+      background-color: var(--mud-palette-background);
+    }
+
+    .quota-bar-heading {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .quota-bar-value {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 0.5rem;
+      white-space: nowrap;
+    }
+
+    .quota-bar-value strong {
+      font-size: 1.125rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .quota-bar-level {
+      padding: 0 0.4rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      line-height: 1.4;
+    }
+
+    .quota-bar[data-level="healthy"] .quota-bar-level {
+      color: var(--mud-palette-success);
+      border: 1px solid var(--mud-palette-success);
+    }
+
+    .quota-bar[data-level="low"] .quota-bar-level {
+      color: var(--mud-palette-warning);
+      border: 1px solid var(--mud-palette-warning);
+    }
+
+    .quota-bar[data-level="critical"] .quota-bar-level {
+      color: var(--mud-palette-error);
+      border: 1px solid var(--mud-palette-error);
+    }
+
+    .account-primary-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .account-disabled-reason {
+      flex: 1 1 12rem;
+    }
+
+    .account-alias-row {
+      display: flex;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+
+    .account-alias-row > .mud-input-control {
+      flex: 1 1 16rem;
+    }
+
+    .account-danger-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .account-danger-row > .mud-button-root {
+      margin-inline-start: auto;
+    }
+
+    .account-detail-list {
+      display: grid;
+      gap: 0.375rem;
+      margin: 0;
+    }
+
+    .account-detail-list > div {
+      display: grid;
+      grid-template-columns: minmax(7rem, auto) minmax(0, 1fr);
+      gap: 0.75rem;
+      font-size: 0.875rem;
+    }
+
+    .account-detail-list dt {
+      color: var(--mud-palette-text-secondary);
+    }
+
+    .account-detail-list dd {
+      min-width: 0;
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .identity-banner {
+      border-inline-start: 4px solid var(--mud-palette-primary) !important;
+    }
+
+    .identity-banner[data-provider="codex"] {
+      border-inline-start-color: var(--mud-palette-text-primary) !important;
+    }
+
+    .identity-banner-heading {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+
+    .identity-banner-icon {
+      color: var(--mud-palette-text-secondary);
+    }
+
+    .identity-banner-text {
+      flex: 1 1 12rem;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .identity-banner-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .identity-banner-capture {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem 1rem;
+      padding: 0.75rem;
+      border-radius: 8px;
+      background-color: var(--mud-palette-background);
+    }
+
+    .identity-banner-details summary,
+    .reset-credit-details summary {
+      display: flex;
+      min-height: 44px;
+      align-items: center;
+      cursor: pointer;
+      color: var(--mud-palette-text-secondary);
+    }
+
+    .reset-credit-details summary {
+      gap: 0.5rem;
+      list-style: none;
+    }
+
+    .reset-credit-details summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .reset-credit-details summary::before {
+      content: "";
+      flex: 0 0 auto;
+      width: 0.5rem;
+      height: 0.5rem;
+      border-inline-end: 2px solid currentColor;
+      border-block-end: 2px solid currentColor;
+      transform: rotate(-45deg);
+      transition: transform 120ms ease-in-out;
+    }
+
+    .reset-credit-details[open] > summary::before {
+      transform: rotate(45deg);
+    }
+
+    .reset-credit-details summary:focus:not(:focus-visible) {
+      outline: none;
+    }
+
+    .reset-credit-details summary:focus-visible {
+      outline: 2px solid var(--mud-palette-primary);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .reset-credit-details summary::before {
+        transition: none;
+      }
+    }
+
+    .reset-credit-details[open] {
+      margin-block-end: 0.5rem;
+    }
+
+    .reset-credit-list {
+      display: grid;
+      gap: 0.25rem;
+      margin: 0;
+      padding: 0.25rem 0 0;
+      padding-inline-start: 1rem;
+      list-style: none;
+    }
+
+    .reset-credit-item {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 1rem;
+      font-size: 0.875rem;
+      line-height: 1.5;
+      color: var(--mud-palette-text-primary);
+    }
+
+    .reset-credit-name {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .reset-credit-expiry {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      color: var(--mud-palette-text-secondary);
+    }
+
+    .reset-credit-item.is-expiring,
+    .reset-credit-item.is-expiring .reset-credit-expiry {
+      color: var(--mud-palette-warning);
+    }
+
+    .reset-credit-more {
+      font-size: 0.75rem;
+      line-height: 1.5;
+      color: var(--mud-palette-text-secondary);
+    }
+
+    .add-account-card {
+      border-style: dashed !important;
+    }
+
+    .codex-feedback-region,
+    .claude-feedback-region {
+      position: sticky;
+      top: 4rem;
+      z-index: 5;
+      display: grid;
+      gap: 0.75rem;
+      background-color: var(--mud-palette-background);
+      padding-block: 0.25rem;
+    }
+
+    .codex-feedback-region:empty,
+    .claude-feedback-region:empty {
+      display: none;
+    }
+
+    .codex-remove-account-dialog .mud-dialog-content,
+    .claude-remove-account-dialog .mud-dialog-content {
+      max-height: 60vh;
+      overflow-y: auto;
+    }
+
+    .dashboard-heading {
+      display: grid;
+      gap: 0.5rem;
+    }
+
+    .dashboard-service-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+      gap: 1rem;
+    }
+
+    .dashboard-service-card {
+      min-width: 0;
+      align-content: start;
+    }
+
+    .dashboard-service-heading {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+
+    .dashboard-service-identity {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .dashboard-service-title {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .dashboard-service-card[data-provider="claude"] {
+      border-block-start: 4px solid var(--mud-palette-primary) !important;
+    }
+
+    .dashboard-service-card[data-provider="codex"] {
+      border-block-start: 4px solid var(--mud-palette-text-primary) !important;
+    }
+
+    .dashboard-service-card[data-provider="agy"] {
+      grid-column: 1 / -1;
+      border-block-start: 4px solid var(--aam-brand-agy) !important;
+    }
+
+    .dashboard-status-chips {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 0.5rem;
+    }
+
+    .dashboard-window-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+      gap: 1rem;
+    }
+
+    .dashboard-quota-window {
+      display: grid;
+      min-width: 0;
+      align-content: start;
+      justify-items: center;
+      gap: 0.5rem;
+      padding-block: 1rem;
+      border-block-start: 1px solid var(--mud-palette-divider);
+      overflow-wrap: anywhere;
+      text-align: center;
+    }
+
+    .dashboard-ring-wrap {
+      display: grid;
+      min-width: 0;
+      justify-items: center;
+      gap: 0.5rem;
+    }
+
+    .dashboard-quota-ring {
+      width: 112px !important;
+      height: 112px !important;
+      flex: 0 0 112px;
+    }
+
+    .dashboard-quota-ring svg {
+      width: 100%;
+      height: 100%;
+    }
+
+    .dashboard-quota-unknown {
+      display: grid;
+      width: 112px;
+      height: 112px;
+      flex: 0 0 112px;
+      place-items: center;
+      border: 5px solid var(--mud-palette-lines-default);
+      border-radius: 50%;
+      color: var(--mud-palette-text-secondary);
+      font-size: 1.5rem;
+    }
+
+    .dashboard-provider-meta {
+      display: grid;
+      gap: 0.25rem;
+      padding-block: 0.75rem;
+      border-block-start: 1px solid var(--mud-palette-divider);
+      overflow-wrap: anywhere;
+    }
+
+    .dashboard-diagnostics {
+      border-block-start: 1px solid var(--mud-palette-divider);
+    }
+
+    .dashboard-diagnostics summary {
+      display: flex;
+      min-height: 44px;
+      align-items: center;
+      cursor: pointer;
+    }
+
+    .dashboard-diagnostics-scroll {
+      max-block-size: 15rem;
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+
+    .dashboard-diagnostics-list {
+      display: grid;
+      gap: 0.5rem;
+      margin-block: 0.75rem 0;
+    }
+
+    .dashboard-diagnostics-list > div {
+      display: grid;
+      grid-template-columns: minmax(8rem, auto) minmax(0, 1fr);
+      gap: 0.75rem;
+    }
+
+    .dashboard-diagnostics-list dd {
+      min-width: 0;
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .dashboard-loading-summary {
+      display: grid;
+      gap: 1rem;
+    }
+
+    .dashboard-skeleton-card {
+      display: grid;
+      gap: 1rem;
+      padding: 1.25rem;
+      border: 1px solid var(--mud-palette-divider);
+    }
+
+    .dashboard-skeleton {
+      display: block;
+      min-height: 1rem;
+      background-color: var(--mud-palette-lines-default);
+      opacity: 0.25;
+    }
+
+    .dashboard-skeleton-heading {
+      width: 45%;
+      min-height: 1.75rem;
+    }
+
+    .dashboard-skeleton-identity {
+      width: 70%;
+    }
+
+    .dashboard-skeleton-body {
+      width: 100%;
+      min-height: 7rem;
+    }
+
+    .dashboard-not-found-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+
+    .dashboard-not-found-links a {
+      display: inline-flex;
+      min-height: 44px;
+      align-items: center;
+    }
+
+    @media (max-width: 1024px) {
+      .dashboard-service-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    @media (max-width: 640px) {
+      .account-card-heading {
+        flex-wrap: wrap;
+      }
+
+      .account-card-actions {
+        width: 100%;
+      }
+
+      .account-primary-actions > .mud-button-root {
+        flex: 1 1 auto;
+      }
+    }
+
+
+    /* 區塊 C：樣本頁自加樣式（sample- 前綴） */
+    .sample-wrap { max-width: 960px; margin: 0 auto; padding: 1.5rem; }
+    .sample-section { margin-block: 2rem; }
+    .sample-section > h2 { margin: 0 0 0.5rem; font-size: 1.25rem; }
+    .sample-note { margin: 0.25rem 0 0.75rem; font-size: 0.875rem; color: var(--mud-palette-text-secondary); }
+    .sample-paper { border: 1px solid var(--mud-palette-lines-default); border-radius: 4px; }
+    .sample-mud {
+      display: inline-block;
+      padding: 0.125rem 0.5rem;
+      border: 1px dashed var(--mud-palette-lines-default);
+      border-radius: 4px;
+      background: var(--mud-palette-surface);
+      color: var(--mud-palette-text-secondary);
+      font-size: 0.8125rem;
+      line-height: 1.4;
+    }
+    .sample-mud-block { display: block; }
+    .sample-unavailable { padding: 0.75rem; border: 1px dashed var(--mud-palette-lines-default); background: var(--mud-palette-surface); color: var(--mud-palette-text-secondary); }
+    .sample-src { overflow: auto; margin: 0.5rem 0 0; padding: 0.75rem; background: var(--mud-palette-surface); font-size: 0.8125rem; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div class="app-theme-light">
+    <div class="sample-wrap">
+      <h1>desktop 元件樣本</h1>
+      <p class="sample-note">虛線標示區塊為 MudBlazor 元件的位置，滑過可看到原始 razor 位置。原生 HTML 結構與 class 來自專案原始碼，文字內容為示意資料。</p>
+
+      <section class="sample-section">
+        <h2>日期</h2>
+        <div class="sample-unavailable">未偵測到。已查 Components/**/*.razor 與 wwwroot/ 全部檔案，沒有 MudDatePicker、MudTimePicker、原生 date 與 time 輸入。</div>
+      </section>
+
+      <section class="sample-section">
+        <h2>時間</h2>
+        <div class="sample-unavailable">未偵測到。已查 Components/**/*.razor 與 wwwroot/ 全部檔案，沒有 MudDatePicker、MudTimePicker、原生 date 與 time 輸入。</div>
+      </section>
+
+      <section class="sample-section">
+        <h2>日期時間</h2>
+        <div class="sample-unavailable">未偵測到。已查 Components/**/*.razor 與 wwwroot/ 全部檔案，沒有 MudDatePicker、MudTimePicker、原生 date 與 time 輸入。</div>
+      </section>
+
+      <section class="sample-section">
+        <h2>下拉選單</h2>
+        <p class="sample-note">元件為 MudSelect 搭配 MudSelectItem，只出現在設定頁。需要 MudBlazor 的 CSS、JS 與 Popover 才能呈現。</p>
+        <div class="sample-unavailable">靜態樣本無法重現。來源片段如下（Components/Pages/SettingsPage.razor:22-26）。</div>
+        <pre class="sample-src">&lt;MudSelect T=&quot;AppThemeMode?&quot; Label=&quot;主題&quot; Value=&quot;selectedThemeMode&quot; ValueChanged=&quot;SaveThemeModeAsync&quot; Disabled=&quot;isSaving || SettingsState.Settings is null&quot;&gt;
+    &lt;MudSelectItem T=&quot;AppThemeMode?&quot; Value=&quot;@AppThemeMode.System&quot;&gt;跟隨系統&lt;/MudSelectItem&gt;
+    &lt;MudSelectItem T=&quot;AppThemeMode?&quot; Value=&quot;@AppThemeMode.Light&quot;&gt;淺色&lt;/MudSelectItem&gt;
+    &lt;MudSelectItem T=&quot;AppThemeMode?&quot; Value=&quot;@AppThemeMode.Dark&quot;&gt;深色&lt;/MudSelectItem&gt;
+&lt;/MudSelect&gt;</pre>
+      </section>
+
+      <section class="sample-section">
+        <h2>帳號卡片與動作列</h2>
+        <p class="sample-note">結構來源 Components/Claude/ClaudeAccountCard.razor:3-143，頭像來源 Components/Shared/AccountAvatar.razor:1-17。</p>
+        <div class="content-card account-card claude-account-card is-current sample-paper" data-provider="claude">
+          <div class="account-card-summary">
+            <div class="account-card-heading">
+              <span class="account-avatar" data-provider="claude" aria-hidden="true">A<span class="account-avatar-brand account-avatar-brand-claude" aria-hidden="true"></span></span>
+              <div class="account-card-identity">
+                <div class="account-card-title">
+                  <span class="sample-mud " data-source="Components/Claude/ClaudeAccountCard.razor:9">MudText h6｜示意帳號</span>
+                  <span class="sample-mud " data-source="Components/Claude/ClaudeAccountCard.razor:11">MudChip Text Success Small｜目前 Desktop 帳號</span>
+                </div>
+                <span class="sample-mud sample-mud-block" data-source="Components/Claude/ClaudeAccountCard.razor:17">MudText body2 mud-text-secondary｜身分：a***@example.com</span>
+              </div>
+              <div class="account-card-actions">
+                <span class="sample-mud " data-source="Components/Claude/ClaudeAccountCard.razor:21">MudChip Outlined Small｜已驗證</span>
+                <span class="sample-mud " data-source="Components/Claude/ClaudeAccountCard.razor:26-37">MudIconButton ArrowUpward／ArrowDownward</span>
+                <span class="sample-mud " data-source="Components/Claude/ClaudeAccountCard.razor:38-42">MudIconButton ExpandLess</span>
+              </div>
+            </div>
+            <div class="account-quota-grid">
+              <div class="quota-bar" data-level="healthy" aria-label="5 小時，72% 剩餘">
+                <div class="quota-bar-heading">
+                  <span class="sample-mud " data-source="Components/Shared/QuotaBar.razor:4">MudText subtitle2｜5 小時</span>
+                  <span class="quota-bar-value">
+                    <span class="quota-bar-level">充足</span>
+                    <strong>72% 剩餘</strong>
+                  </span>
+                </div>
+                <span class="sample-mud sample-mud-block" data-source="Components/Shared/QuotaBar.razor:10-13">MudProgressLinear Value Rounded Size.Medium</span>
+                <span class="sample-mud sample-mud-block" data-source="Components/Shared/QuotaBar.razor:17">MudText caption｜重設：2026/12/17 21:00</span>
+              </div>
+              <div class="quota-bar" data-level="low" aria-label="每週，18% 剩餘">
+                <div class="quota-bar-heading">
+                  <span class="sample-mud " data-source="Components/Shared/QuotaBar.razor:4">MudText subtitle2｜每週</span>
+                  <span class="quota-bar-value">
+                    <span class="quota-bar-level">偏低</span>
+                    <strong>18% 剩餘</strong>
+                  </span>
+                </div>
+                <span class="sample-mud sample-mud-block" data-source="Components/Shared/QuotaBar.razor:10-13">MudProgressLinear Value Rounded Size.Medium</span>
+                <span class="sample-mud sample-mud-block" data-source="Components/Shared/QuotaBar.razor:17">MudText caption｜重設：2026/12/20 09:00</span>
+              </div>
+            </div>
+            <div class="account-primary-actions">
+              <span class="sample-mud " data-source="Components/Claude/ClaudeAccountCard.razor:81">MudText caption mud-text-secondary｜停用原因（有才顯示）</span>
+              <span class="sample-mud " data-source="Components/Claude/ClaudeAccountCard.razor:83-88">MudButton Text StartIcon Refresh｜查詢額度</span>
+              <span class="sample-mud " data-source="Components/Claude/ClaudeAccountCard.razor:89-95">MudButton Filled Primary StartIcon SwapHoriz｜切換至此帳號</span>
+            </div>
+          </div>
+          <div class="account-card-details">
+            <dl class="account-detail-list">
+              <div>
+                <dt>組織</dt>
+                <dd>org-0000</dd>
+              </div>
+              <div>
+                <dt>最近驗證</dt>
+                <dd>2026/12/17 16:00</dd>
+              </div>
+            </dl>
+            <div class="account-alias-row">
+              <span class="sample-mud " data-source="Components/Claude/ClaudeAccountCard.razor:123-129">MudTextField 帳號別名</span>
+              <span class="sample-mud " data-source="Components/Claude/ClaudeAccountCard.razor:130">MudButton Filled Primary｜保存別名</span>
+            </div>
+            <div class="account-danger-row">
+              <span class="sample-mud " data-source="Components/Claude/ClaudeAccountCard.razor:136-142">MudButton Error Text StartIcon DeleteOutline｜移除此帳號</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="sample-section">
+        <h2>身分橫幅</h2>
+        <p class="sample-note">結構來源 Components/Pages/ClaudePage.razor:46-95。</p>
+        <div class="content-card identity-banner claude-current-identity sample-paper" data-provider="claude">
+          <div class="identity-banner-heading">
+            <span class="sample-mud " data-source="Components/Pages/ClaudePage.razor:49">MudIcon DesktopWindows</span>
+            <div class="identity-banner-text">
+              <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:51">MudText overline｜目前 Claude Desktop 身分</span>
+              <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:52">MudText h6｜示意帳號</span>
+            </div>
+            <div class="identity-banner-actions">
+              <span class="sample-mud " data-source="Components/Pages/ClaudePage.razor:59">MudChip Outlined Small｜已驗證</span>
+              <span class="sample-mud " data-source="Components/Pages/ClaudePage.razor:65">MudButton Text StartIcon Refresh｜重新讀取身分</span>
+            </div>
+          </div>
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:70">MudText body2｜身分說明文字</span>
+          <details class="identity-banner-details">
+            <summary>辨識明細</summary>
+            <dl class="account-detail-list">
+              <div>
+                <dt>身分</dt>
+                <dd>a***@example.com</dd>
+              </div>
+              <div>
+                <dt>最近驗證時間</dt>
+                <dd>2026/12/17 16:00</dd>
+              </div>
+            </dl>
+          </details>
+        </div>
+      </section>
+
+      <section class="sample-section">
+        <h2>新增帳號卡</h2>
+        <p class="sample-note">結構來源 Components/Pages/ClaudePage.razor:186-208。</p>
+        <div class="content-card add-account-card sample-paper">
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:187">MudText h6｜保存目前 Desktop 帳號</span>
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:188">MudText body2 mud-text-secondary｜說明文字</span>
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:191-195">MudTextField 帳號別名（選填）</span>
+          <div>
+            <span class="sample-mud " data-source="Components/Pages/ClaudePage.razor:197-203">MudButton Filled Primary StartIcon Add｜保存目前 Desktop 帳號</span>
+          </div>
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:205-207">MudText caption mud-text-secondary｜停用原因（無法操作時才顯示）</span>
+        </div>
+      </section>
+
+      <section class="sample-section">
+        <h2>頁面訊息區</h2>
+        <p class="sample-note">結構來源 Components/Pages/ClaudePage.razor:17-31。實際頁面中此區為 sticky，樣本頁僅展示容器。</p>
+        <div class="claude-feedback-region" role="region" aria-label="Claude 頁面訊息">
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:20-25">MudAlert Error Outlined｜錯誤訊息，內含 MudButton Error Text「重新載入」</span>
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:28">MudAlert（Severity 由操作結果決定）Outlined｜操作結果訊息</span>
+        </div>
+      </section>
+
+      <section class="sample-section">
+        <h2>進行中狀態卡</h2>
+        <p class="sample-note">結構來源 Components/Pages/ClaudePage.razor:121-128，沿用 content-card，沒有專屬 class。</p>
+        <div class="content-card sample-paper">
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:124">MudText body2｜目前動作說明</span>
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:125">MudProgressLinear Indeterminate Color.Primary</span>
+        </div>
+      </section>
+
+      <section class="sample-section">
+        <h2>頁面標題與空狀態</h2>
+        <p class="sample-note">結構來源 Components/Pages/ClaudePage.razor:13-16、131-141。</p>
+        <header class="page-heading">
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:14">MudText h4｜Claude 帳號</span>
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:15">MudText body2 mud-text-secondary｜頁面說明</span>
+        </header>
+        <div class="account-list-heading">
+          <span class="sample-mud " data-source="Components/Pages/ClaudePage.razor:139">MudText h6｜已保存帳號</span>
+          <span class="sample-mud " data-source="Components/Pages/ClaudePage.razor:140">MudChip Text Default Small｜2 個</span>
+        </div>
+        <div class="content-card empty-state sample-paper">
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:132">MudText h6｜尚未保存 Claude Desktop 帳號</span>
+          <span class="sample-mud sample-mud-block" data-source="Components/Pages/ClaudePage.razor:133">MudText body2 mud-text-secondary｜空狀態說明</span>
+        </div>
+      </section>
+
+      <section class="sample-section">
+        <h2>對話框外殼</h2>
+        <p class="sample-note">aam-dialog-title、aam-dialog-content、aam-dialog-actions 的規則寫在 .mud-dialog 之下，依賴 MudDialog 產生的結構。</p>
+        <div class="sample-unavailable">靜態樣本無法重現。來源片段如下（Components/Claude/ClaudeRemoveAccountDialog.razor:1-20）。</div>
+        <pre class="sample-src">&lt;MudDialog Visible=&quot;@Visible&quot; VisibleChanged=&quot;VisibleChanged&quot; Options=&quot;@DialogOptions&quot; Class=&quot;claude-remove-account-dialog&quot; ActionsClass=&quot;aam-dialog-actions&quot; TitleClass=&quot;aam-dialog-title&quot; ContentClass=&quot;aam-dialog-content&quot;&gt;
+    &lt;TitleContent&gt;&lt;MudText Typo=&quot;Typo.h6&quot;&gt;確認移除 Claude 帳號&lt;/MudText&gt;&lt;/TitleContent&gt;
+    &lt;DialogContent&gt;
+        &lt;MudStack Spacing=&quot;2&quot;&gt;
+            @if (Profile is not null) {
+                &lt;MudText Typo=&quot;Typo.subtitle1&quot;&gt;@(string.IsNullOrWhiteSpace(Profile.Alias) ? Profile.MaskedEmail : Profile.Alias)&lt;/MudText&gt;
+                &lt;MudText Typo=&quot;Typo.body2&quot; Class=&quot;mud-text-secondary&quot;&gt;身分：@Profile.MaskedEmail&lt;/MudText&gt;
+                &lt;MudAlert Severity=&quot;Severity.Warning&quot; Variant=&quot;Variant.Outlined&quot;&gt;
+                    確認後會移除此帳號在本工具保存的登入資料，之後無法再切換到這個帳號，需重新登入並保存。Claude Desktop 目前的登入狀態與 Code Session 不受影響。
+                &lt;/MudAlert&gt;
+            }
+        &lt;/MudStack&gt;
+    &lt;/DialogContent&gt;
+    &lt;DialogActions&gt;
+        &lt;MudButton Color=&quot;Color.Error&quot; Variant=&quot;Variant.Text&quot; Disabled=&quot;@Busy&quot; OnClick=&quot;ConfirmAsync&quot;&gt;
+            @(Busy ? &quot;正在移除…&quot; : &quot;確認移除&quot;)
+        &lt;/MudButton&gt;
+        &lt;MudButton Variant=&quot;Variant.Text&quot; Disabled=&quot;@Busy&quot; OnClick=&quot;CancelAsync&quot;&gt;取消&lt;/MudButton&gt;
+    &lt;/DialogActions&gt;
+&lt;/MudDialog&gt;</pre>
+      </section>
+
+    </div>
+  </div>
+</body>
+</html>

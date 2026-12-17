@@ -1,0 +1,7 @@
+{
+  "schema": "ai-sessions.line.v1",
+  "line-slug": "claude-add-account",
+  "semantic-label": "claude add account via local sign-out",
+  "kind": "workflow",
+  "created-at-utc": "2026-12-17T07:56:52.9051202Z"
+}
