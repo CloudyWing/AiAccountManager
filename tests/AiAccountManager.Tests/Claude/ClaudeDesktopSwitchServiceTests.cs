@@ -1348,6 +1348,9 @@ public sealed class ClaudeDesktopSwitchServiceTests {
         using (Assert.EnterMultipleScope()) {
             Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
             Assert.That(result.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:no_token"));
+            Assert.That(result.Message, Is.EqualTo(
+                "目標帳號保存的登入資料已失效，已還原原帳號。請用「新增帳號」重新登入目標帳號。"
+            ));
         }
     }
 
@@ -1371,6 +1374,7 @@ public sealed class ClaudeDesktopSwitchServiceTests {
             Assert.That(preview.CanProceed, Is.True);
             Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
             Assert.That(result.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:multiple_identities"));
+            Assert.That(result.Message, Is.EqualTo("Claude 帳號切換失敗，原來源帳號已還原並重新驗證。"));
         }
     }
 

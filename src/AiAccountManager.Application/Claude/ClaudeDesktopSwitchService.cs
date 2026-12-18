@@ -1246,7 +1246,8 @@ public sealed class ClaudeDesktopSwitchService {
             // 保存的正向失敗代碼優先於本次傳入的代碼，與 journal 的 SwitchFailureCode 語意一致。
             string? forwardFailureCode = ResolveSwitchFailureCode(transaction, failureCode);
             return new(SwitchOutcome.FailedRolledBack, rolledBack,
-                forwardFailureCode == TargetIdentityUnverifiedCode + ":" + ClaudeDesktopIdentityReader.RejectedDetail
+                (forwardFailureCode is TargetIdentityUnverifiedCode + ":" + ClaudeDesktopIdentityReader.RejectedDetail
+                    or TargetIdentityUnverifiedCode + ":" + ClaudeDesktopIdentityReader.NoTokenDetail)
                     ? "目標帳號保存的登入資料已失效，已還原原帳號。請用「新增帳號」重新登入目標帳號。"
                     : "Claude 帳號切換失敗，原來源帳號已還原並重新驗證。");
         } catch (Exception exception) {
