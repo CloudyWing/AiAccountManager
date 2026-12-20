@@ -18,6 +18,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
     private const string CatalogRelativePath = "claude-profiles/catalog.json";
     private const string SnapshotRelativeRoot = "claude-profiles/snapshots";
     private const string TransactionRelativePath = "claude-profiles/switch-transaction.json";
+    private const string AddAccountSessionRelativePath = "claude-profiles/add-account-session.json";
     private const int MaximumCatalogBytes = 4 * 1024 * 1024;
     private const int MaximumSnapshotBytes = 256 * 1024 * 1024;
     private const int MaximumTransactionBytes = 1024 * 1024;
@@ -276,6 +277,62 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
         );
         if (!write.Saved) {
             throw new IOException("Claude switch journal changed while it was being updated.");
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<ClaudeAddAccountSession?> LoadAddAccountSessionAsync(CancellationToken cancellationToken) {
+        AtomicJsonFileStore.ReadResult file = await fileStore
+            .ReadAsync(AddAccountSessionRelativePath, cancellationToken);
+        if (!file.Exists) {
+            return null;
+        }
+
+        if (file.Content.Length > MaximumTransactionBytes) {
+            throw new InvalidDataException("Claude add-account journal exceeded its supported size limit.");
+        }
+
+        return ReadAddAccountSession(file.Content);
+    }
+
+    /// <inheritdoc />
+    public async Task SaveAddAccountSessionAsync(
+        ClaudeAddAccountSession session,
+        CancellationToken cancellationToken
+    ) {
+        ArgumentNullException.ThrowIfNull(session);
+        if (!IsValidAddAccountSession(session)) {
+            throw new ArgumentException("Claude add-account journal is invalid.", nameof(session));
+        }
+
+        AtomicJsonFileStore.ReadResult existing = await fileStore
+            .ReadAsync(AddAccountSessionRelativePath, cancellationToken);
+        if (existing.Exists) {
+            ClaudeAddAccountSession current = ReadAddAccountSession(existing.Content);
+            if (!current.IsTerminal
+                && (current.SessionId != session.SessionId
+                    || current.ClearTransactionId != session.ClearTransactionId
+                    || current.OriginalProfileId != session.OriginalProfileId
+                    || current.OriginalProfileRevision != session.OriginalProfileRevision
+                    || !BindingsEqual(current.RootBinding, session.RootBinding))) {
+                throw new InvalidDataException("A pending Claude add-account journal cannot be replaced or rebound.");
+            }
+        }
+
+        byte[] content = SerializeProtectedAddAccountSession(session);
+        if (content.Length > MaximumTransactionBytes) {
+            throw new InvalidDataException("Claude add-account journal exceeded its supported size limit.");
+        }
+
+        AtomicJsonFileStore.WriteResult write = await fileStore.WriteAsync(
+            AddAccountSessionRelativePath,
+            existing.Exists ? existing.Sha256 : null,
+            content,
+            IsValidAddAccountSessionContent,
+            cancellationToken
+        );
+        if (!write.Saved) {
+            throw new IOException("Claude add-account journal changed while it was being updated.");
         }
     }
 
@@ -774,6 +831,110 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
         }
     }
 
+    private bool IsValidAddAccountSessionContent(byte[] content) {
+        try {
+            ReadAddAccountSession(content);
+            return true;
+        } catch (JsonException) {
+            return false;
+        } catch (InvalidDataException) {
+            return false;
+        } catch (CryptographicException) {
+            return false;
+        } catch (ArgumentException) {
+            return false;
+        }
+    }
+
+    private ClaudeAddAccountSession ReadAddAccountSession(byte[] content) {
+        ProtectedAddAccountDocument document = Deserialize<ProtectedAddAccountDocument>(
+            content,
+            "Claude add-account journal"
+        );
+        if (document.SchemaVersion != 1 || !IsValidBase64(document.ProtectedPayloadBase64, requireNonEmpty: true)) {
+            throw new InvalidDataException("Claude add-account journal envelope is invalid.");
+        }
+
+        byte[] protectedPayload = DecodeBase64(document.ProtectedPayloadBase64);
+        byte[]? plaintext = null;
+        try {
+            plaintext = secretProtector.Unprotect(protectedPayload);
+            ClaudeAddAccountSession session = Deserialize<ClaudeAddAccountSession>(
+                plaintext,
+                "Claude add-account journal payload"
+            );
+            if (!IsValidAddAccountSession(session)) {
+                throw new InvalidDataException("Claude add-account journal is invalid.");
+            }
+
+            return session;
+        } finally {
+            Zero(protectedPayload);
+            Zero(plaintext);
+        }
+    }
+
+    private byte[] SerializeProtectedAddAccountSession(ClaudeAddAccountSession session) {
+        byte[] plaintext = JsonSerializer.SerializeToUtf8Bytes(session, JsonOptions);
+        byte[]? protectedPayload = null;
+        try {
+            protectedPayload = secretProtector.Protect(plaintext);
+            return JsonSerializer.SerializeToUtf8Bytes(
+                new ProtectedAddAccountDocument(1, Convert.ToBase64String(protectedPayload)),
+                JsonOptions
+            );
+        } finally {
+            Zero(plaintext);
+            Zero(protectedPayload);
+        }
+    }
+
+    private static bool IsValidAddAccountSession(ClaudeAddAccountSession session) {
+        return session.SessionId != Guid.Empty
+            && session.ClearTransactionId != Guid.Empty
+            && session.ProvenanceSchemaVersion == 1
+            && IsValidBinding(session.RootBinding)
+            && !string.IsNullOrWhiteSpace(session.InstallationId)
+            && session.InstallationId.Length <= 256
+            && string.Equals(session.InstallationId, session.RootBinding.Source.InstallationId, StringComparison.Ordinal)
+            && !string.IsNullOrWhiteSpace(session.DataRootFingerprint)
+            && (session.OriginalProfileId is null) == (session.OriginalProfileRevision is null)
+            && (session.OriginalProfileId is null
+                || (session.OriginalProfileId != Guid.Empty && session.OriginalProfileRevision > 0))
+            && (session.Alias is null || session.Alias.Length <= 80)
+            && Enum.IsDefined(session.CurrentStage)
+            && (session.RecoveryFromStage is null || Enum.IsDefined(session.RecoveryFromStage.Value))
+            && IsUtc(session.StartedAtUtc)
+            && IsUtc(session.UpdatedAtUtc)
+            && session.UpdatedAtUtc >= session.StartedAtUtc
+            && (session.FailureCode is null || session.FailureCode.Length <= 120)
+            && IsValidPendingCleanups(session);
+    }
+
+    private static bool IsValidPendingCleanups(ClaudeAddAccountSession session) {
+        if (session.PendingCleanups is null) {
+            return true;
+        }
+
+        if (session.PendingCleanups.Count > ClaudeAddAccountSession.MaximumPendingCleanups) {
+            return false;
+        }
+
+        HashSet<Guid> seen = [];
+        foreach (ClaudeAddAccountSession.PendingClearCleanup? cleanup in session.PendingCleanups) {
+            if (cleanup is null
+                || cleanup.TransactionId == Guid.Empty
+                || cleanup.TransactionId == session.ClearTransactionId
+                || !seen.Add(cleanup.TransactionId)
+                || string.IsNullOrWhiteSpace(cleanup.DataRootFingerprint)
+                || !IsValidBinding(cleanup.RootBinding)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static bool IsValidTransaction(ClaudeSwitchTransaction transaction) {
         return transaction.TransactionId != Guid.Empty
             && transaction.SourceProfileId != Guid.Empty
@@ -1019,6 +1180,8 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
     );
 
     private sealed record ProtectedJournalDocument(int SchemaVersion, string ProtectedPayloadBase64);
+
+    private sealed record ProtectedAddAccountDocument(int SchemaVersion, string ProtectedPayloadBase64);
 
     private sealed record SnapshotDocument(
         int SchemaVersion,

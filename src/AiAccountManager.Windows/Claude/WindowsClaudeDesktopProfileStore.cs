@@ -349,6 +349,42 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
     }
 
     /// <inheritdoc />
+    public async Task PrepareClearAuthAsync(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        Guid transactionId,
+        CancellationToken cancellationToken
+    ) {
+        ArgumentNullException.ThrowIfNull(installation);
+        cancellationToken.ThrowIfCancellationRequested();
+        string root = ValidateInstallation(installation);
+        ClaudeDesktopRootBinding binding = installation.Binding
+            ?? throw new InvalidDataException("Claude auth clearing requires a trusted root binding.");
+        await EnsureDesktopNotRunningAsync(installation, cancellationToken);
+        string digest = await ReadLocalStateKeyDigestAsync(installation, cancellationToken);
+        if (!string.Equals(digest, binding.LocalStateEncryptedKeySha256, StringComparison.OrdinalIgnoreCase)) {
+            throw new InvalidDataException("Claude Local State key changed before transaction preparation.");
+        }
+
+        CookieFiles files = LocateSnapshotCookieFiles(root, binding.Source.CookieRelativePath);
+        string config = ClaudeWindowsPathSafety.ResolveContainedPath(root, ConfigFileName);
+        byte[] original = await snapshotFileSystem.ReadSharedBoundedAsync(root, config, MaximumConfigBytes, cancellationToken);
+        byte[]? replacement = null;
+        try {
+            replacement = ReplaceAuthFields(original, null, null, null);
+            CreateTransaction(installation, transactionId).Prepare([
+                new(config, replacement),
+                new(files.DatabasePath, null),
+                new(files.JournalPath, null),
+                new(files.WriteAheadLogPath, null),
+                new(files.SharedMemoryPath, null)
+            ], cancellationToken);
+        } finally {
+            Zero(original);
+            Zero(replacement);
+        }
+    }
+
+    /// <inheritdoc />
     public Task ApplyRestoreAsync(IClaudeDesktopInstallationLocator.Installation installation, Guid transactionId,
         CancellationToken cancellationToken) {
         return CreateTransaction(installation, transactionId).ApplyAsync(cancellationToken);
@@ -707,16 +743,30 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
         byte[] configBytes,
         ClaudeAccountProfile.DesktopSnapshot snapshot
     ) {
-        ValidateTokenCacheJson(snapshot.TokenCacheJson);
-        ValidateTokenCacheJson(snapshot.TokenCacheV2Json);
+        return ReplaceAuthFields(
+            configBytes,
+            snapshot.TokenCacheJson,
+            snapshot.TokenCacheV2Json,
+            snapshot.LastKnownAccountUuid
+        );
+    }
+
+    private static byte[] ReplaceAuthFields(
+        byte[] configBytes,
+        string? tokenCacheJson,
+        string? tokenCacheV2Json,
+        string? lastKnownAccountUuid
+    ) {
+        ValidateTokenCacheJson(tokenCacheJson);
+        ValidateTokenCacheJson(tokenCacheV2Json);
         try {
             using JsonDocument config = JsonDocument.Parse(configBytes, new JsonDocumentOptions { MaxDepth = 64 });
             if (config.RootElement.ValueKind != JsonValueKind.Object) {
                 throw new InvalidDataException("Claude Desktop config.json must contain a JSON object.");
             }
 
-            using JsonDocument? tokenCache = ParseOptionalJson(snapshot.TokenCacheJson);
-            using JsonDocument? tokenCacheV2 = ParseOptionalJson(snapshot.TokenCacheV2Json);
+            using JsonDocument? tokenCache = ParseOptionalJson(tokenCacheJson);
+            using JsonDocument? tokenCacheV2 = ParseOptionalJson(tokenCacheV2Json);
             using MemoryStream output = new();
             using (Utf8JsonWriter writer = new(output, new JsonWriterOptions { Indented = true })) {
                 writer.WriteStartObject();
@@ -736,8 +786,8 @@ public sealed class WindowsClaudeDesktopProfileStore : IClaudeDesktopProfileStor
 
                 WriteOptionalJsonProperty(writer, TokenCacheProperty, tokenCache);
                 WriteOptionalJsonProperty(writer, TokenCacheV2Property, tokenCacheV2);
-                if (snapshot.LastKnownAccountUuid is not null) {
-                    writer.WriteString(LastKnownAccountProperty, snapshot.LastKnownAccountUuid);
+                if (lastKnownAccountUuid is not null) {
+                    writer.WriteString(LastKnownAccountProperty, lastKnownAccountUuid);
                 }
 
                 writer.WriteEndObject();

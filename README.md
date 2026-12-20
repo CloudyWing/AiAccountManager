@@ -17,12 +17,15 @@ Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。�
 
 - Codex OAuth profile 使用各自固定的 CODEX_HOME 與 Windows keyring；帳號身分確認後才保存 profile。
 - 切換 Codex Desktop 帳號時，先正常關閉 Desktop，再替換認證快照並重新啟動；失敗時回復原帳號。
-- 保存與切換 Claude Desktop 帳號。辨識 MSIX 與直接安裝版，以 profile API 核對身分；保存前要求 Desktop 已正常結束。
-- Claude 切換帳號時，將來源帳號的 Code Session 索引覆蓋到目標帳號；對話 transcript 為同機共用檔案，不複製或改寫。
+- 新增與切換 Claude Desktop 帳號。辨識 MSIX 與直接安裝版，以 profile API 核對身分。
+  - 新增帳號：按「新增帳號」後，工具會正常關閉執行中的 Claude Desktop、清除其登入資料並開啟 Desktop。Desktop 目前登入的帳號尚未保存或登入已失效時，會先請使用者確認再清除。在 Desktop 登入要加入的帳號後按「完成並保存」，保存後 Desktop 會再次開啟。中途按「取消」會還原清除前的登入狀態。
+  - 保存目前帳號：Desktop 目前登入的帳號通過身分確認時，可按「保存目前帳號」直接保存。工具會關閉 Desktop 後保存，不清除登入資料，Desktop 原本開著時會再次開啟。
+- Claude 切換帳號時，將來源帳號的 Code Session 索引覆蓋到目標帳號；新增帳號不會改變 Session 索引。對話 transcript 為同機共用檔案，不複製或改寫。
 - 顯示 Claude 與 Codex 各帳號、Antigravity 目前登入帳號的額度、重置時間與最後成功更新時間。Antigravity 剩餘 100% 的視窗顯示「額度充足」。無成功資料時顯示未知，不填入 0%。
 - 支援手動刷新及 1、5、15、30 分鐘排程，錯誤會保留最後一份完整快照並依退避時間重試。
 - 額度偏低時發出系統匣通知，同一個額度視窗以分鐘精度去重，每輪只發一則。
 - 重複啟動時喚醒既有視窗，不建立第二份背景服務；既有程序無回應時提示使用者。
+- Windows 畫面引擎失效而使程式停止回應或結束時，自動重新啟動並依先前的視窗狀態顯示或隱藏；短時間內連續失效時不再重新啟動。
 - 設定保存於目前 Windows 使用者的本機資料目錄；主題可選跟隨系統、淺色或深色。
 - 使用者提供 HTTPS Velopack feed 後可檢查、下載與套用更新；更新套用會等待帳號操作結束。
 

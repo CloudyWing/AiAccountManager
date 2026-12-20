@@ -83,9 +83,100 @@ public sealed class ClaudeAccountService {
         await using ClaudeOperationGate.Lease lease = await operationGate
             .EnterAsync(cancellationToken);
 
+        await RetryPendingClearCleanupAsync(lease.CancellationToken);
         PageState pageState = await LoadPageStateCoreAsync(lease.CancellationToken);
         PublishReadPageState(pageState);
         return pageState;
+    }
+
+    /// <summary>
+    /// 逐筆重試提交殘留的清除交易以刪除備份目錄。
+    /// </summary>
+    /// <param name="pending">要重試的待清理交易。</param>
+    /// <param name="cancellationToken">取消重試的權杖。</param>
+    /// <returns>仍然提交失敗的交易，保持傳入順序；全部成功時為空清單。</returns>
+    internal async Task<IReadOnlyList<ClaudeAddAccountSession.PendingClearCleanup>> RetryClearCleanupsAsync(
+        IEnumerable<ClaudeAddAccountSession.PendingClearCleanup> pending,
+        CancellationToken cancellationToken
+    ) {
+        List<ClaudeAddAccountSession.PendingClearCleanup> remaining = [];
+        foreach (ClaudeAddAccountSession.PendingClearCleanup cleanup in pending) {
+            try {
+                await profileStore.CommitTransactionAsync(
+                    cleanup.CreateInstallation(),
+                    cleanup.TransactionId,
+                    cancellationToken
+                );
+            } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+                throw;
+            } catch (Exception) {
+                // 留待下一次載入頁面或開始新增帳號前再試。
+                remaining.Add(cleanup);
+            }
+        }
+
+        return remaining;
+    }
+
+    /// <summary>
+    /// 重試清除已結束的新增帳號流程殘留的交易備份目錄，並把仍失敗的交易保留在終態日誌。
+    /// </summary>
+    /// <param name="session">已進入終態且有待清理交易的流程日誌。</param>
+    /// <param name="cancellationToken">取消重試的權杖。</param>
+    /// <returns>日誌已沒有任何待清理交易時為 <see langword="true" />；仍有失敗或日誌更新失敗時為 <see langword="false" />。</returns>
+    internal async Task<bool> TryRetryClearCleanupAsync(
+        ClaudeAddAccountSession session,
+        CancellationToken cancellationToken
+    ) {
+        try {
+            IReadOnlyList<ClaudeAddAccountSession.PendingClearCleanup> before = session.CollectPendingCleanups();
+            if (before.Count == 0) {
+                return true;
+            }
+
+            IReadOnlyList<ClaudeAddAccountSession.PendingClearCleanup> remaining = await RetryClearCleanupsAsync(
+                before,
+                cancellationToken
+            );
+            if (remaining.Count == before.Count) {
+                return false;
+            }
+
+            bool ownPending = remaining.Any(cleanup => cleanup.TransactionId == session.ClearTransactionId);
+            List<ClaudeAddAccountSession.PendingClearCleanup> carried = remaining
+                .Where(cleanup => cleanup.TransactionId != session.ClearTransactionId)
+                .ToList();
+            ClaudeAddAccountSession updated = session with {
+                // 只有本筆待清理交易已清完時才清除待清理代碼，其他失敗代碼保留作為診斷資訊。
+                FailureCode = !ownPending && session.FailureCode == ClaudeAddAccountSession.ClearCleanupPendingFailureCode
+                    ? null
+                    : session.FailureCode,
+                PendingCleanups = carried.Count == 0 ? null : carried,
+                UpdatedAtUtc = ClaudeAddAccountService.ResolveUpdatedAtUtc(session, clock)
+            };
+            await accountRepository.SaveAddAccountSessionAsync(updated, cancellationToken);
+            return remaining.Count == 0;
+        } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+            throw;
+        } catch (Exception) {
+            // 留待下一次載入頁面或開始新增帳號前再試。
+            return false;
+        }
+    }
+
+    private async Task RetryPendingClearCleanupAsync(CancellationToken cancellationToken) {
+        // 最佳努力：載入頁面時順便重試一次，失敗不阻擋頁面狀態讀取。
+        try {
+            ClaudeAddAccountSession? session = await accountRepository
+                .LoadAddAccountSessionAsync(cancellationToken);
+            if (session is { IsTerminal: true } && session.CollectPendingCleanups().Count > 0) {
+                await TryRetryClearCleanupAsync(session, cancellationToken);
+            }
+        } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+            throw;
+        } catch (Exception) {
+            // 日誌讀取失敗時，後續載入頁面狀態會再回報。
+        }
     }
 
     /// <summary>
@@ -110,6 +201,16 @@ public sealed class ClaudeAccountService {
             return await CaptureFailedAsync(
                 CaptureOutcome.RecoveryRequired,
                 "有尚未完成的 Claude Desktop 帳號切換，完成復原前無法保存帳號。",
+                operationCancellationToken
+            );
+        }
+
+        ClaudeAddAccountSession? addAccountSession = await accountRepository
+            .LoadAddAccountSessionAsync(operationCancellationToken);
+        if (addAccountSession is { IsTerminal: false }) {
+            return await CaptureFailedAsync(
+                CaptureOutcome.AddAccountInProgress,
+                "新增帳號進行中，完成或取消後才能保存目前帳號。",
                 operationCancellationToken
             );
         }
@@ -155,8 +256,30 @@ public sealed class ClaudeAccountService {
             );
         }
 
-        IClaudeDesktopProcessController.ProcessStatus beforeReadStatus = await ReadProcessStatusAsync(
+        return await CaptureResolvedCoreAsync(
+            catalog,
             locateResult.Installation,
+            alias,
+            operationCancellationToken
+        );
+    }
+
+    /// <summary>
+    /// 在已持有 Claude 作業租約且 Desktop 安裝已定位時，驗證目前身分並保存 auth／Cookie snapshot。
+    /// </summary>
+    /// <param name="catalog">呼叫端在同一租約內載入的 profile catalog。</param>
+    /// <param name="installation">已定位且停止後重驗的 Desktop 安裝。</param>
+    /// <param name="alias">可選的 profile 別名。</param>
+    /// <param name="operationCancellationToken">租約提供的作業取消權杖。</param>
+    /// <returns>保存狀態、profile 及安全的結果訊息。</returns>
+    internal async Task<CaptureResult> CaptureResolvedCoreAsync(
+        IClaudeAccountRepository.Snapshot catalog,
+        IClaudeDesktopInstallationLocator.Installation installation,
+        string? alias,
+        CancellationToken operationCancellationToken
+    ) {
+        IClaudeDesktopProcessController.ProcessStatus beforeReadStatus = await ReadProcessStatusAsync(
+            installation,
             operationCancellationToken
         );
         if (beforeReadStatus != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
@@ -164,7 +287,7 @@ public sealed class ClaudeAccountService {
                 ? CaptureOutcome.DesktopRunning
                 : CaptureOutcome.ProcessStatusUnknown;
             string message = beforeReadStatus == IClaudeDesktopProcessController.ProcessStatus.Running
-                ? "請先正常結束 Claude Desktop，再保存目前帳號。"
+                ? "Claude Desktop 仍在執行，帳號沒有保存，請重試。"
                 : "目前無法確認 Claude Desktop 已停止，未保存帳號。";
             return await CaptureFailedAsync(
                 outcome,
@@ -177,7 +300,7 @@ public sealed class ClaudeAccountService {
         bool identityReadFailed = false;
         try {
             identityResult = await identityReader
-                .ReadAsync(locateResult.Installation, catalog.Profiles, operationCancellationToken);
+                .ReadAsync(installation, catalog.Profiles, operationCancellationToken);
         } catch (OperationCanceledException) when (operationCancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
@@ -185,7 +308,7 @@ public sealed class ClaudeAccountService {
         }
 
         IClaudeDesktopProcessController.ProcessStatus afterReadStatus = await ReadProcessStatusAsync(
-            locateResult.Installation,
+            installation,
             operationCancellationToken
         );
         if (afterReadStatus != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
@@ -225,10 +348,10 @@ public sealed class ClaudeAccountService {
         ClaudeAccountProfile profile;
         try {
             await using IClaudeDesktopProfileStore.StableSnapshotLease snapshotLease = await profileStore
-                .CaptureStableSnapshotAsync(locateResult.Installation, operationCancellationToken);
+                .CaptureStableSnapshotAsync(installation, operationCancellationToken);
             ClaudeAccountProfile.DesktopSnapshot desktopSnapshot = snapshotLease.Snapshot;
             if (desktopSnapshot.CookieSidecarSnapshotVersion != 1
-                || !IsBoundToInstallation(desktopSnapshot, locateResult.Installation)
+                || !IsBoundToInstallation(desktopSnapshot, installation)
                 || !string.Equals(
                     desktopSnapshot.LastKnownAccountUuid,
                     identityResult.LastKnownAccountUuid,
@@ -255,8 +378,8 @@ public sealed class ClaudeAccountService {
                 );
             }
 
-            ClaudeDesktopRootBinding? binding = locateResult.Installation.Binding;
-            if (binding is null && locateResult.Installation.Observation is ClaudeDesktopRootBinding.Observation observation) {
+            ClaudeDesktopRootBinding? binding = installation.Binding;
+            if (binding is null && installation.Observation is ClaudeDesktopRootBinding.Observation observation) {
                 binding = new(observation, desktopSnapshot.LocalStateEncryptedKeySha256);
             }
 
@@ -352,8 +475,8 @@ public sealed class ClaudeAccountService {
                 identityResult.MaskedEmail ?? existingProfile?.MaskedEmail ?? string.Empty,
                 identityResult.AccountUuid,
                 identityResult.OrganizationUuid,
-                locateResult.Installation.InstallationId,
-                locateResult.Installation.DataRootFingerprint,
+                installation.InstallationId,
+                installation.DataRootFingerprint,
                 desktopSnapshot.WindowsUserSid,
                 desktopSnapshot.LocalStateEncryptedKeySha256,
                 existingProfile is null ? 1 : checked(existingProfile.ProfileRevision + 1),
@@ -365,7 +488,7 @@ public sealed class ClaudeAccountService {
             );
 
             IClaudeDesktopProcessController.ProcessStatus beforeSaveStatus = await ReadProcessStatusAsync(
-                locateResult.Installation,
+                installation,
                 operationCancellationToken
             );
             if (beforeSaveStatus != IClaudeDesktopProcessController.ProcessStatus.NotRunning) {
@@ -520,7 +643,7 @@ public sealed class ClaudeAccountService {
                 and not ClaudeSwitchTransaction.Stage.RolledBack;
     }
 
-    private async Task<PageState> LoadPageStateCoreAsync(CancellationToken cancellationToken) {
+    internal async Task<PageState> LoadPageStateCoreAsync(CancellationToken cancellationToken) {
         IClaudeAccountRepository.Snapshot catalog = await accountRepository
             .LoadProfilesAsync(cancellationToken);
         ClaudeSwitchTransaction? transaction = await accountRepository
@@ -528,6 +651,12 @@ public sealed class ClaudeAccountService {
         if (transaction?.CurrentStage is ClaudeSwitchTransaction.Stage.Committed
             or ClaudeSwitchTransaction.Stage.RolledBack) {
             transaction = null;
+        }
+
+        ClaudeAddAccountSession? addAccountSession = await accountRepository
+            .LoadAddAccountSessionAsync(cancellationToken);
+        if (addAccountSession is { IsTerminal: true }) {
+            addAccountSession = null;
         }
 
         IClaudeDesktopInstallationLocator.ObservationResult observationResult = await installationLocator
@@ -572,7 +701,7 @@ public sealed class ClaudeAccountService {
                 IClaudeDesktopInstallationLocator.LocateStatus.Ambiguous => IdentityStatus.AmbiguousInstallation,
                 _ => IdentityStatus.Unknown
             };
-            currentIdentity = new(status, null, null, null, null, null, "請先開啟 Claude Desktop 供辨識，再正常結束後保存帳號。");
+            currentIdentity = new(status, null, null, null, null, null, "請先開啟 Claude Desktop 供辨識。");
         } else {
             try {
                 ClaudeDesktopIdentityReader.Result identity = await identityReader
@@ -584,9 +713,7 @@ public sealed class ClaudeAccountService {
                     identity.MaskedEmail,
                     identity.Status == IdentityStatus.Verified ? clock.UtcNow : null,
                     identity.MatchedProfile,
-                    processStatus == IClaudeDesktopProcessController.ProcessStatus.Running
-                        ? "已辨識 Claude Desktop，請先正常結束後再保存帳號。"
-                        : identity.Message
+                    identity.Message
                 );
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 throw;
@@ -603,16 +730,31 @@ public sealed class ClaudeAccountService {
             }
         }
 
-        return new(catalog.Profiles, currentIdentity, processStatus, transaction, clock.UtcNow);
+        return new(catalog.Profiles, currentIdentity, processStatus, transaction, clock.UtcNow, addAccountSession);
     }
 
-    private async Task<IClaudeDesktopInstallationLocator.LocateResult> ResolveStoppedSourceAsync(
+    private Task<IClaudeDesktopInstallationLocator.LocateResult> ResolveStoppedSourceAsync(
         IReadOnlyList<ClaudeAccountProfile> profiles,
         CancellationToken cancellationToken
     ) {
-        if (pendingObservation is not null) {
+        return ResolveStoppedSourceAsync(pendingObservation, profiles, cancellationToken);
+    }
+
+    /// <summary>
+    /// 在 Desktop 停止後重驗安裝來源：有執行中觀察時重驗該觀察，否則以已保存的來源綁定定位。
+    /// </summary>
+    /// <param name="observation">停止前取得的執行中觀察；沒有時為 <see langword="null" />。</param>
+    /// <param name="profiles">已保存的 profile，用於取得來源綁定。</param>
+    /// <param name="cancellationToken">取消重驗作業的權杖。</param>
+    /// <returns>重驗後的安裝描述或明確的失敗狀態。</returns>
+    internal async Task<IClaudeDesktopInstallationLocator.LocateResult> ResolveStoppedSourceAsync(
+        ClaudeDesktopRootBinding.Observation? observation,
+        IReadOnlyList<ClaudeAccountProfile> profiles,
+        CancellationToken cancellationToken
+    ) {
+        if (observation is not null) {
             return await installationLocator
-                .ResolveObservationAfterStopAsync(pendingObservation, cancellationToken);
+                .ResolveObservationAfterStopAsync(observation, cancellationToken);
         }
 
         IClaudeDesktopInstallationLocator.LocateResult? resolved = null;
@@ -700,6 +842,14 @@ public sealed class ClaudeAccountService {
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// 取代目前快取的頁面狀態並通知頁面，供新增帳號流程在完成或取消後更新。
+    /// </summary>
+    /// <param name="pageState">流程服務在已持有租約時載入的最新頁面狀態。</param>
+    internal void PublishPageState(PageState pageState) {
+        SetPageState(pageState);
+    }
+
     private void PublishReadPageState(PageState pageState) {
         bool changed;
         lock (stateLock) {
@@ -717,8 +867,22 @@ public sealed class ClaudeAccountService {
         // 讀取時間與驗證時間每次讀取都會更新，不代表狀態改變。
         return left.ProcessStatus == right.ProcessStatus
             && left.PendingTransaction == right.PendingTransaction
+            && HasSameAddAccountSession(left.AddAccountSession, right.AddAccountSession)
             && left.Profiles.SequenceEqual(right.Profiles)
             && (left.CurrentIdentity with { VerifiedAtUtc = null }) == (right.CurrentIdentity with { VerifiedAtUtc = null });
+    }
+
+    private static bool HasSameAddAccountSession(ClaudeAddAccountSession? left, ClaudeAddAccountSession? right) {
+        // 每次讀取都會重新還原 journal，來源綁定內的集合不具值相等，因此只比對會改變畫面的欄位。
+        if (left is null || right is null) {
+            return left is null && right is null;
+        }
+
+        return left.SessionId == right.SessionId
+            && left.CurrentStage == right.CurrentStage
+            && left.RecoveryFromStage == right.RecoveryFromStage
+            && left.UpdatedAtUtc == right.UpdatedAtUtc
+            && string.Equals(left.FailureCode, right.FailureCode, StringComparison.Ordinal);
     }
 
     private static bool SameIdentity(ClaudeAccountProfile profile, string accountUuid, string organizationUuid) {
@@ -807,6 +971,12 @@ public sealed class ClaudeAccountService {
             && transaction.CurrentStage is not ClaudeSwitchTransaction.Stage.Committed
                 and not ClaudeSwitchTransaction.Stage.RolledBack) {
             return new(false, "有尚未完成的 Claude Desktop 帳號切換，完成復原或清理前無法變更帳號清單。");
+        }
+
+        ClaudeAddAccountSession? addAccountSession = await accountRepository
+            .LoadAddAccountSessionAsync(operationCancellationToken);
+        if (addAccountSession is { IsTerminal: false }) {
+            return new(false, "新增帳號進行中，完成或取消後才能變更帳號清單。");
         }
 
         IClaudeAccountRepository.Snapshot catalog = await accountRepository
@@ -908,13 +1078,20 @@ public sealed class ClaudeAccountService {
     /// <param name="ProcessStatus">獨立讀取的 Claude Desktop 程序狀態。</param>
     /// <param name="PendingTransaction">需要復原的未終止交易。</param>
     /// <param name="LoadedAtUtc">頁面狀態載入時間。</param>
+    /// <param name="AddAccountSession">進行中的新增帳號流程；沒有流程或流程已終止時為 <see langword="null" />。</param>
     public sealed record PageState(
         IReadOnlyList<ClaudeAccountProfile> Profiles,
         CurrentIdentity CurrentIdentity,
         IClaudeDesktopProcessController.ProcessStatus ProcessStatus,
         ClaudeSwitchTransaction? PendingTransaction,
-        DateTimeOffset LoadedAtUtc
+        DateTimeOffset LoadedAtUtc,
+        ClaudeAddAccountSession? AddAccountSession = null
     ) {
+        /// <summary>
+        /// 判斷是否有進行中的新增帳號流程，期間不可切換帳號或變更帳號清單。
+        /// </summary>
+        public bool AddAccountInProgress => AddAccountSession is not null;
+
         /// <summary>
         /// 判斷是否有待復原交易並應停用新增、覆寫 profile 與切換操作。
         /// </summary>
@@ -955,7 +1132,10 @@ public sealed class ClaudeAccountService {
         Conflict,
 
         /// <summary>保存作業失敗。</summary>
-        Failed
+        Failed,
+
+        /// <summary>有進行中的新增帳號流程。</summary>
+        AddAccountInProgress
     }
 
     /// <summary>

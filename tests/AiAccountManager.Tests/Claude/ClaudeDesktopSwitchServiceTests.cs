@@ -167,7 +167,7 @@ public sealed class ClaudeDesktopSwitchServiceTests {
 
         Assert.That(preview.CanProceed, Is.False);
         Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.TargetBindingMismatch));
-        Assert.That(preview.Message, Does.Contain("請重新保存此帳號"));
+        Assert.That(preview.Message, Does.Contain("請用「新增帳號」重新登入此帳號"));
         Assert.That(fixture.Process.CloseCallCount, Is.Zero);
         Assert.That(fixture.HistoryStore!.Operations, Is.Empty);
     }
@@ -260,6 +260,50 @@ public sealed class ClaudeDesktopSwitchServiceTests {
 
         Assert.That(preview.CanProceed, Is.False);
         Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.RecoveryRequired));
+        Assert.That(fixture.ProfileStore.ReadCurrentCallCount, Is.Zero);
+        Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_PendingAddAccountSession_ReturnsAddAccountInProgress() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.Repository.AddAccountSession = new(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            ClaudeTestData.Installation.InstallationId,
+            ClaudeTestData.Installation.DataRootFingerprint,
+            ClaudeTestData.Binding,
+            null,
+            null,
+            null,
+            ClaudeAddAccountSession.Stage.AwaitingSignIn,
+            null,
+            ClaudeTestData.Now.AddMinutes(-1),
+            ClaudeTestData.Now,
+            null
+        );
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        Assert.That(preview.CanProceed, Is.False);
+        Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.AddAccountInProgress));
+        Assert.That(preview.Message, Is.EqualTo("新增帳號進行中，完成或取消後才能切換帳號。"));
+        Assert.That(fixture.ProfileStore.ReadCurrentCallCount, Is.Zero);
+        Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_AddAccountSessionLoadFails_ReturnsBlockedWithoutClosingDesktop() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.Repository.ThrowOnLoadAddAccountSession = true;
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        Assert.That(preview.CanProceed, Is.False);
+        Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.Blocked));
+        Assert.That(preview.Message, Is.EqualTo("無法確認是否有進行中的新增帳號流程。"));
         Assert.That(fixture.ProfileStore.ReadCurrentCallCount, Is.Zero);
         Assert.That(fixture.Process.CloseCallCount, Is.Zero);
     }
@@ -944,11 +988,11 @@ public sealed class ClaudeDesktopSwitchServiceTests {
             Assert.That(first.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
             Assert.That(first.Transaction!.RecoveryFromStage, Is.EqualTo(ClaudeSwitchTransaction.Stage.TargetLaunched));
             Assert.That(first.Transaction.FailureCode, Is.EqualTo("rollback:IOException"));
-            Assert.That(first.Transaction.SwitchFailureCode, Is.EqualTo("target_identity_unverified"));
+            Assert.That(first.Transaction.SwitchFailureCode, Is.EqualTo("target_identity_unverified:mismatch"));
             Assert.That(second.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
             Assert.That(second.Transaction!.FailureCode, Is.EqualTo("rollback:IOException"));
-            Assert.That(second.Transaction.SwitchFailureCode, Is.EqualTo("target_identity_unverified"));
-            Assert.That(fixture.Repository.Transaction!.SwitchFailureCode, Is.EqualTo("target_identity_unverified"));
+            Assert.That(second.Transaction.SwitchFailureCode, Is.EqualTo("target_identity_unverified:mismatch"));
+            Assert.That(fixture.Repository.Transaction!.SwitchFailureCode, Is.EqualTo("target_identity_unverified:mismatch"));
             Assert.That(fixture.ProfileStore.ReplaceExternalLiveChangesRequests, Is.All.True);
             Assert.That(fixture.ProfileStore.ReplaceExternalLiveChangesRequests, Has.Count.EqualTo(2));
         }
@@ -958,7 +1002,380 @@ public sealed class ClaudeDesktopSwitchServiceTests {
             .RecoverPendingSwitchAsync(CancellationToken.None);
 
         Assert.That(third.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
-        Assert.That(third.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified"));
+        Assert.That(third.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:mismatch"));
+    }
+
+    [Test]
+    public async Task SwitchAsync_TargetCandidateRejectedAndRestoreFails_RetryRollsBackWithRejectedMessage() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.ProfileStore.SetCandidates(fixture.SnapshotB, "token-b", "token-b-revoked");
+        fixture.OAuth.SetProfileSequence(
+            "token-b-revoked",
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            new IClaudeOAuthClient.ProfileResult(IClaudeOAuthClient.Outcome.Unauthorized, null, null, null, null, null)
+        );
+        fixture.ProfileStore.ThrowOnRestoreTransaction = true;
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+        ClaudeDesktopSwitchService.SwitchResult first = await fixture.Switches
+            .SwitchAsync(preview, CancellationToken.None);
+        fixture.ProfileStore.ThrowOnRestoreTransaction = false;
+
+        ClaudeDesktopSwitchService.SwitchResult retried = await fixture.Switches
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(first.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
+            Assert.That(first.Transaction!.SwitchFailureCode, Is.EqualTo("target_identity_unverified:rejected"));
+            Assert.That(retried.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(retried.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:rejected"));
+            Assert.That(retried.Message, Is.EqualTo(
+                "目標帳號保存的登入資料已失效，已還原原帳號。請用「新增帳號」重新登入目標帳號。"
+            ));
+        }
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_TargetSnapshotHasRejectedCandidate_BlocksWithoutClosingDesktop() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.ProfileStore.SetCandidates(fixture.SnapshotB, "token-b", "token-b-revoked");
+        fixture.OAuth.ProfileResults["token-b-revoked"] = new(
+            IClaudeOAuthClient.Outcome.Unauthorized, null, null, null, null, null
+        );
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.False);
+            Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.ReauthenticationRequired));
+            Assert.That(preview.Message, Is.EqualTo(
+                "目標帳號保存的登入資料已失效，請用「新增帳號」重新登入此帳號。"
+            ));
+            Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_TargetSnapshotHasRateLimitedCandidate_ReportsIdentityUnavailable() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.ProfileStore.SetCandidates(fixture.SnapshotB, "token-b", "token-b-limited");
+        fixture.OAuth.ProfileResults["token-b-limited"] = new(
+            IClaudeOAuthClient.Outcome.RateLimited, null, null, null, null, null
+        );
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.False);
+            Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.TargetIdentityUnavailable));
+            Assert.That(preview.Message, Is.EqualTo("目前無法確認目標帳號的身分，請稍後再試。"));
+            Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_AllTargetCandidatesVerifiedAndMatching_IsReady() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.ProfileStore.SetCandidates(fixture.SnapshotB, "token-b", "token-b-second");
+        fixture.OAuth.ProfileResults["token-b-second"] = ClaudeTestData.VerifiedProfile("account-b", "org-b");
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.True);
+            Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.Ready));
+        }
+    }
+
+    [Test]
+    public async Task SwitchAsync_TargetCandidateRejectedAfterLaunch_RollsBackWithRejectedCodeAndMessage() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.ProfileStore.SetCandidates(fixture.SnapshotB, "token-b", "token-b-revoked");
+        fixture.OAuth.SetProfileSequence(
+            "token-b-revoked",
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            new IClaudeOAuthClient.ProfileResult(IClaudeOAuthClient.Outcome.Unauthorized, null, null, null, null, null)
+        );
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .SwitchAsync(preview, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.True);
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(result.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:rejected"));
+            Assert.That(result.Message, Is.EqualTo(
+                "目標帳號保存的登入資料已失效，已還原原帳號。請用「新增帳號」重新登入目標帳號。"
+            ));
+        }
+    }
+
+    [Test]
+    public async Task SwitchAsync_TargetCandidateForbiddenAfterLaunch_RollsBackWithRejectedCodeAndMessage() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.ProfileStore.SetCandidates(fixture.SnapshotB, "token-b", "token-b-forbidden");
+        fixture.OAuth.SetProfileSequence(
+            "token-b-forbidden",
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            new IClaudeOAuthClient.ProfileResult(IClaudeOAuthClient.Outcome.Forbidden, null, null, null, null, null)
+        );
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .SwitchAsync(preview, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.True);
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(result.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:rejected"));
+            Assert.That(result.Message, Is.EqualTo(
+                "目標帳號保存的登入資料已失效，已還原原帳號。請用「新增帳號」重新登入目標帳號。"
+            ));
+            Assert.That(fixture.ProfileStore.CurrentSnapshot!.LastKnownAccountUuid, Is.EqualTo("account-a"));
+        }
+    }
+
+    [Test]
+    public async Task SwitchAsync_TargetCandidateRateLimitedAfterLaunch_RollsBackWithApiErrorCodeAndDefaultMessage() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.ProfileStore.SetCandidates(fixture.SnapshotB, "token-b", "token-b-limited");
+        fixture.OAuth.SetProfileSequence(
+            "token-b-limited",
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            new IClaudeOAuthClient.ProfileResult(IClaudeOAuthClient.Outcome.RateLimited, null, null, null, null, null)
+        );
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .SwitchAsync(preview, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(result.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:api_error"));
+            Assert.That(result.Message, Is.EqualTo("Claude 帳號切換失敗，原來源帳號已還原並重新驗證。"));
+        }
+    }
+
+    [Test]
+    public async Task SwitchAsync_TargetOrganizationDiffersAfterLaunch_RollsBackWithOtherAccountCode() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.OAuth.SetProfileSequence(
+            "token-b",
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            ClaudeTestData.VerifiedProfile("account-b", "org-other")
+        );
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .SwitchAsync(preview, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(result.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:other_account"));
+        }
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_TargetSnapshotHasForbiddenCandidate_RequiresReauthentication() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.ProfileStore.SetCandidates(fixture.SnapshotB, "token-b", "token-b-forbidden");
+        fixture.OAuth.ProfileResults["token-b-forbidden"] = new(
+            IClaudeOAuthClient.Outcome.Forbidden, null, null, null, null, null
+        );
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.False);
+            Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.ReauthenticationRequired));
+            Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_TargetSnapshotHasNoCandidates_RequiresReauthentication() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.ProfileStore.SetCandidates(fixture.SnapshotB);
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.False);
+            Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.ReauthenticationRequired));
+            Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_TargetSnapshotHasMultipleIdentities_ReportsIdentityMismatch() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.ProfileStore.SetCandidates(fixture.SnapshotB, "token-b", "token-b-other-org");
+        fixture.OAuth.ProfileResults["token-b-other-org"] = ClaudeTestData.VerifiedProfile("account-b", "org-other");
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.False);
+            Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.TargetIdentityMismatch));
+            Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_TargetSnapshotVerifiesAsOtherAccount_ReportsIdentityMismatch() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.OAuth.ProfileResults["token-b"] = ClaudeTestData.VerifiedProfile("account-b", "org-other");
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.False);
+            Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.TargetIdentityMismatch));
+            Assert.That(preview.Message, Is.EqualTo(
+                "目標帳號與保存時的身分不一致，請用「新增帳號」重新登入此帳號。"
+            ));
+            Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_ProfileAccountDiffersFromSnapshotAccount_ReportsIdentityMismatch() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.OAuth.ProfileResults["token-b"] = ClaudeTestData.VerifiedProfile("account-other", "org-b");
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.False);
+            Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.TargetIdentityMismatch));
+            Assert.That(preview.Message, Is.EqualTo(
+                "目標帳號與保存時的身分不一致，請用「新增帳號」重新登入此帳號。"
+            ));
+            Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_TargetSnapshotHasNoAccountUuid_ReportsIdentityMismatch() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        int index = fixture.Repository.Profiles.FindIndex(p => p.ProfileId == fixture.ProfileB.ProfileId);
+        fixture.Repository.Profiles[index] = fixture.ProfileB with { AccountUuid = "" };
+        fixture.Repository.AddSnapshot(
+            fixture.ProfileB.ProfileId,
+            fixture.SnapshotB with { LastKnownAccountUuid = "" }
+        );
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.False);
+            Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.TargetIdentityMismatch));
+            Assert.That(preview.Message, Is.EqualTo(
+                "目標帳號與保存時的身分不一致，請用「新增帳號」重新登入此帳號。"
+            ));
+            Assert.That(fixture.OAuth.ProfileTokens, Does.Not.Contain("token-b"));
+            Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task PreviewSwitchAsync_ProfileRequestThrows_ReportsIdentityUnavailable() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.OAuth.ThrowOnProfile.Add("token-b");
+
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.False);
+            Assert.That(preview.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.PreviewOutcome.TargetIdentityUnavailable));
+            Assert.That(preview.Message, Is.EqualTo("目前無法確認目標帳號的身分，請稍後再試。"));
+            Assert.That(fixture.Process.CloseCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task SwitchAsync_LiveConfigHasNoAccountUuidAfterLaunch_RollsBackWithNoAccountUuidCode() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.Process.OnLaunch = () => {
+            fixture.Process.OnLaunch = null;
+            fixture.ProfileStore.CurrentSnapshot = fixture.ProfileStore.CurrentSnapshot! with { LastKnownAccountUuid = "" };
+        };
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .SwitchAsync(preview, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(result.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:no_account_uuid"));
+        }
+    }
+
+    [Test]
+    public async Task SwitchAsync_LiveConfigHasNoTokenCandidatesAfterLaunch_RollsBackWithNoTokenCode() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.Process.OnLaunch = () => {
+            fixture.Process.OnLaunch = null;
+            fixture.ProfileStore.CurrentCandidates = [];
+        };
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .SwitchAsync(preview, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(result.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:no_token"));
+            Assert.That(result.Message, Is.EqualTo(
+                "目標帳號保存的登入資料已失效，已還原原帳號。請用「新增帳號」重新登入目標帳號。"
+            ));
+        }
+    }
+
+    [Test]
+    public async Task SwitchAsync_LiveCandidatesHaveMultipleIdentitiesAfterLaunch_RollsBackWithMultipleIdentitiesCode() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.ProfileStore.SetCandidates(fixture.SnapshotB, "token-b", "token-b-other-org");
+        fixture.OAuth.SetProfileSequence(
+            "token-b-other-org",
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            ClaudeTestData.VerifiedProfile("account-b", "org-b"),
+            ClaudeTestData.VerifiedProfile("account-b", "org-other")
+        );
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .SwitchAsync(preview, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(preview.CanProceed, Is.True);
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(result.Transaction!.FailureCode, Is.EqualTo("target_identity_unverified:multiple_identities"));
+            Assert.That(result.Message, Is.EqualTo("Claude 帳號切換失敗，原來源帳號已還原並重新驗證。"));
+        }
     }
 
     [Test]

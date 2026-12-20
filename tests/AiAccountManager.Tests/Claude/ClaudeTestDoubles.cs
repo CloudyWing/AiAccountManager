@@ -157,9 +157,21 @@ internal sealed class ClaudeTestAccountRepository : IClaudeAccountRepository {
 
     public ClaudeSwitchTransaction? Transaction { get; set; }
 
+    public ClaudeAddAccountSession? AddAccountSession { get; set; }
+
+    public List<ClaudeAddAccountSession> AddAccountSessionHistory { get; } = [];
+
+    public ClaudeAddAccountSession.Stage? ThrowOnAddAccountSessionStage { get; set; }
+
+    public int SaveAddAccountSessionCallCount { get; private set; }
+
     public int SaveProfileCallCount { get; private set; }
 
     public int SaveTransactionCallCount { get; private set; }
+
+    public bool ThrowOnLoadAddAccountSession { get; set; }
+
+    public HashSet<Guid> ThrowOnLoadDesktopSnapshotProfileIds { get; } = [];
 
     public bool ThrowOnCommittedTransactionSave { get; set; }
 
@@ -188,6 +200,10 @@ internal sealed class ClaudeTestAccountRepository : IClaudeAccountRepository {
         CancellationToken cancellationToken
     ) {
         cancellationToken.ThrowIfCancellationRequested();
+        if (ThrowOnLoadDesktopSnapshotProfileIds.Contains(profileId)) {
+            throw new InvalidDataException("Synthetic corrupted desktop snapshot.");
+        }
+
         desktopSnapshots.TryGetValue(profileId, out ClaudeAccountProfile.DesktopSnapshot? snapshot);
         return Task.FromResult(snapshot is null ? null : snapshot with {
             Cookies = snapshot.Cookies.ToArray(),
@@ -301,6 +317,41 @@ internal sealed class ClaudeTestAccountRepository : IClaudeAccountRepository {
         return Task.CompletedTask;
     }
 
+    public Task<ClaudeAddAccountSession?> LoadAddAccountSessionAsync(CancellationToken cancellationToken) {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (ThrowOnLoadAddAccountSession) {
+            throw new IOException("Synthetic add-account journal load failure.");
+        }
+
+        return Task.FromResult(AddAccountSession);
+    }
+
+    public Task SaveAddAccountSessionAsync(
+        ClaudeAddAccountSession session,
+        CancellationToken cancellationToken
+    ) {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (ThrowOnAddAccountSessionStage is ClaudeAddAccountSession.Stage failingStage
+            && session.CurrentStage == failingStage) {
+            throw new IOException("Synthetic add-account journal save failure.");
+        }
+
+        if (AddAccountSession is ClaudeAddAccountSession current
+            && !current.IsTerminal
+            && (current.SessionId != session.SessionId
+                || current.ClearTransactionId != session.ClearTransactionId
+                || current.OriginalProfileId != session.OriginalProfileId
+                || current.OriginalProfileRevision != session.OriginalProfileRevision
+                || !BindingsEqual(current.RootBinding, session.RootBinding))) {
+            throw new InvalidDataException("A pending Claude add-account journal cannot be replaced or rebound.");
+        }
+
+        SaveAddAccountSessionCallCount++;
+        AddAccountSessionHistory.Add(session);
+        AddAccountSession = session;
+        return Task.CompletedTask;
+    }
+
     private static bool BindingsEqual(ClaudeDesktopRootBinding? left, ClaudeDesktopRootBinding? right) {
         if (left is null || right is null) {
             return left is null && right is null;
@@ -405,6 +456,16 @@ internal sealed class ClaudeTestProfileStore : IClaudeDesktopProfileStore {
 
     public bool ThrowOnRestoreTransaction { get; set; }
 
+    public bool ThrowOnPrepareClearAuth { get; set; }
+
+    public bool ThrowOnApplyRestore { get; set; }
+
+    public bool ThrowOnCommitTransaction { get; set; }
+
+    public HashSet<Guid> ThrowOnCommitTransactionIds { get; } = [];
+
+    public List<Guid> CommittedTransactionIds { get; } = [];
+
     public bool SnapshotLeaseValidationResult { get; set; } = true;
 
     public bool ThrowOnSnapshotLeaseValidation { get; set; }
@@ -507,6 +568,34 @@ internal sealed class ClaudeTestProfileStore : IClaudeDesktopProfileStore {
         return Task.CompletedTask;
     }
 
+    public Task PrepareClearAuthAsync(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        Guid transactionId,
+        CancellationToken cancellationToken
+    ) {
+        cancellationToken.ThrowIfCancellationRequested();
+        Operations.Add("prepare-clear-auth");
+        if (ThrowOnPrepareClearAuth) {
+            throw new IOException("Synthetic clear preparation failure.");
+        }
+
+        if (CurrentSnapshot is null) {
+            throw new InvalidOperationException("No synthetic source snapshot was set.");
+        }
+
+        ClaudeAccountProfile.DesktopSnapshot cleared = CurrentSnapshot with {
+            TokenCacheJson = null,
+            TokenCacheV2Json = null,
+            LastKnownAccountUuid = null,
+            Cookies = [],
+            CookieJournal = null,
+            CookieWriteAheadLog = null,
+            CookieSharedMemory = null
+        };
+        transactions.Add(transactionId, (CurrentSnapshot, cleared));
+        return Task.CompletedTask;
+    }
+
     public Task ApplyRestoreAsync(
         IClaudeDesktopInstallationLocator.Installation installation,
         Guid transactionId,
@@ -514,6 +603,10 @@ internal sealed class ClaudeTestProfileStore : IClaudeDesktopProfileStore {
     ) {
         cancellationToken.ThrowIfCancellationRequested();
         Operations.Add("apply-restore");
+        if (ThrowOnApplyRestore) {
+            throw new IOException("Synthetic apply restore failure.");
+        }
+
         return RestoreAsync(installation, transactions[transactionId].After, cancellationToken);
     }
 
@@ -564,7 +657,12 @@ internal sealed class ClaudeTestProfileStore : IClaudeDesktopProfileStore {
     ) {
         cancellationToken.ThrowIfCancellationRequested();
         Operations.Add("commit-transaction");
+        if (ThrowOnCommitTransaction || ThrowOnCommitTransactionIds.Contains(transactionId)) {
+            throw new IOException("Synthetic commit transaction failure.");
+        }
+
         // 與實際交易相同，沒有暫存證據時視為已清理完成，讓重試可重複執行。
+        CommittedTransactionIds.Add(transactionId);
         transactions.Remove(transactionId);
         return Task.CompletedTask;
     }
@@ -686,6 +784,8 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
 
     public Action? OnClose { get; set; }
 
+    public Action? OnLaunch { get; set; }
+
     public List<string> Operations { get; } = [];
 
     public int CloseCallCount { get; private set; }
@@ -746,6 +846,8 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
         if (ThrowOnLaunch) {
             throw new IOException("Synthetic launch failure.");
         }
+
+        OnLaunch?.Invoke();
 
         Status = IClaudeDesktopProcessController.ProcessStatus.Running;
         return Task.CompletedTask;

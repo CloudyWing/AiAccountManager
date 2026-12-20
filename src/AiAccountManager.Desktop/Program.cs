@@ -25,8 +25,13 @@ public static class Program {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromMilliseconds(250);
 
     [STAThread]
-    public static void Main(string[] args) {
+    public static void Main(string[] rawArgs) {
+        // 程式啟動後會套用工作目錄政策，重啟的新程序又繼承改變後的工作目錄，因此路徑參數在此以啟動當下的工作目錄解析。
+        string[] args = [.. RenderFailureRecovery.ResolvePathOptions(rawArgs, Environment.CurrentDirectory)];
         VelopackApp.Build().Run();
+
+        // 自動重啟的新程序須先等舊程序結束，否則舊程序仍會回應啟用管道，新程序會誤判為已有實例而自行結束。
+        RenderFailureRecovery.WaitForPreviousProcessExit(args, RenderFailureRecovery.PreviousProcessExitTimeout);
 
         string pipeName = ActivationPipeName.ForCurrentUser();
         NegotiationResult result = SingleInstanceNegotiator.Negotiate(
@@ -87,6 +92,7 @@ public static class Program {
                         services.AddSingleton<CodexQuotaScheduler>();
                         services.AddSingleton<CodexDesktopSwitchService>();
                         services.AddSingleton<ClaudeAccountService>();
+                        services.AddSingleton<ClaudeAddAccountService>();
                         services.AddSingleton<ClaudeQuotaService>();
                         services.AddSingleton<ClaudeQuotaScheduler>();
                         services.AddSingleton<AgyQuotaService>();
@@ -119,7 +125,7 @@ public static class Program {
             }
 
             using (host) {
-                App application = new(host, startupArguments.WebViewDataDirectory, args.Contains("--start-minimized", StringComparer.Ordinal), relay);
+                App application = new(host, startupArguments.WebViewDataDirectory, args.Contains("--start-minimized", StringComparer.Ordinal), relay, args);
                 startupArguments.RenderProbe.RecordEvent("application.run.started");
                 try {
                     application.Run();

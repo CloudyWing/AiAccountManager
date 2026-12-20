@@ -1,0 +1,147 @@
+<MudDialog Visible="@Visible" Options="@DialogOptions" ActionsClass="aam-dialog-actions" TitleClass="aam-dialog-title" ContentClass="aam-dialog-content">
+    <TitleContent><MudText Typo="Typo.h6">新增 Claude 帳號</MudText></TitleContent>
+    <DialogContent>
+        <MudStack Spacing="3">
+            @switch (Mode) {
+                case DialogMode.ConfirmRelogin:
+                    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined">@ConfirmMessage</MudAlert>
+                    break;
+                case DialogMode.Working:
+                    <MudText Typo="Typo.body2">@ProgressMessage</MudText>
+                    break;
+                case DialogMode.AwaitingSignIn:
+                    <MudText Typo="Typo.body2">請在 Claude Desktop 登入要加入的帳號，完成後按「完成並保存」。</MudText>
+                    break;
+                case DialogMode.Interrupted:
+                    <MudText Typo="Typo.body2">新增帳號沒有完成。按「取消」還原 Claude Desktop 的登入資料。</MudText>
+                    break;
+            }
+
+            @if (Mode is DialogMode.Working or DialogMode.AwaitingSignIn) {
+                <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+            }
+
+            @if (!string.IsNullOrWhiteSpace(StatusMessage)) {
+                <MudAlert Severity="@StatusSeverity" Variant="Variant.Outlined">@StatusMessage</MudAlert>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        @if (Mode == DialogMode.ConfirmRelogin) {
+            <MudButton Color="Color.Error" Variant="Variant.Text" Disabled="@IsSubmitting" OnClick="ConfirmReloginAsync">清除並繼續</MudButton>
+            <MudButton Variant="Variant.Text" Disabled="@IsSubmitting" OnClick="CancelAsync">取消</MudButton>
+        } else {
+            <MudButton Color="Color.Error" Variant="Variant.Text" Disabled="@(IsSubmitting || Mode == DialogMode.Working)" OnClick="CancelAsync">
+                @(IsCancelling ? "正在取消…" : "取消")
+            </MudButton>
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(IsSubmitting || Mode != DialogMode.AwaitingSignIn)" OnClick="CompleteAsync">
+                @(IsCompleting ? "正在保存…" : "完成並保存")
+            </MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    public enum DialogMode {
+        ConfirmRelogin,
+        Working,
+        AwaitingSignIn,
+        Interrupted
+    }
+
+    [Parameter]
+    public bool Visible { get; set; }
+
+    [Parameter]
+    public DialogMode Mode { get; set; }
+
+    [Parameter]
+    public string? ConfirmMessage { get; set; }
+
+    [Parameter]
+    public string? ProgressMessage { get; set; }
+
+    [Parameter]
+    public string? StatusMessage { get; set; }
+
+    [Parameter]
+    public Severity StatusSeverity { get; set; } = Severity.Info;
+
+    /// <summary>
+    /// 取得或設定「完成並保存」或「取消」是否進行中；為 <see langword="true" /> 時停用兩顆按鈕。
+    /// </summary>
+    [Parameter]
+    public bool IsSubmitting { get; set; }
+
+    /// <summary>
+    /// 取得或設定進行中的動作是否為「完成並保存」；只有此時「完成並保存」按鈕顯示進行中文字。
+    /// </summary>
+    [Parameter]
+    public bool IsCompleting { get; set; }
+
+    /// <summary>
+    /// 取得或設定進行中的動作是否為「取消」；只有此時「取消」按鈕顯示進行中文字。
+    /// </summary>
+    [Parameter]
+    public bool IsCancelling { get; set; }
+
+    [Parameter]
+    public EventCallback OnConfirmRelogin { get; set; }
+
+    [Parameter]
+    public EventCallback OnComplete { get; set; }
+
+    [Parameter]
+    public EventCallback OnCancel { get; set; }
+
+    private static readonly DialogOptions DialogOptions = new() {
+        CloseButton = false,
+        CloseOnEscapeKey = false,
+        BackdropClick = false,
+        MaxWidth = MaxWidth.Small,
+        FullWidth = true
+    };
+
+    /// <summary>
+    /// 依流程 journal 與頁面作業狀態判定對話框是否顯示。
+    /// </summary>
+    /// <param name="session">目前的新增帳號流程 journal；沒有時為 <see langword="null" />。</param>
+    /// <param name="isReloginConfirmation">是否正在等待使用者確認清除登入資料。</param>
+    /// <param name="isStarting">是否正在執行開始新增帳號。</param>
+    /// <returns>應顯示對話框時為 <see langword="true" />。</returns>
+    public static bool IsVisibleFor(ClaudeAddAccountSession? session, bool isReloginConfirmation, bool isStarting) {
+        return session is not null || isReloginConfirmation || isStarting;
+    }
+
+    /// <summary>
+    /// 依流程 journal 階段判定對話框模式。
+    /// </summary>
+    /// <param name="session">目前的新增帳號流程 journal；沒有時為 <see langword="null" />。</param>
+    /// <param name="isWorking">頁面是否正在執行開始、完成或取消。</param>
+    /// <returns>對話框模式。</returns>
+    public static DialogMode ResolveMode(ClaudeAddAccountSession? session, bool isWorking) {
+        if (isWorking) {
+            return DialogMode.Working;
+        }
+
+        if (session is null) {
+            return DialogMode.ConfirmRelogin;
+        }
+
+        return session.CurrentStage is ClaudeAddAccountSession.Stage.AwaitingSignIn or ClaudeAddAccountSession.Stage.Completing
+            ? DialogMode.AwaitingSignIn
+            : DialogMode.Interrupted;
+    }
+
+    private Task ConfirmReloginAsync() {
+        return IsSubmitting ? Task.CompletedTask : OnConfirmRelogin.InvokeAsync();
+    }
+
+    private Task CompleteAsync() {
+        return IsSubmitting || Mode != DialogMode.AwaitingSignIn ? Task.CompletedTask : OnComplete.InvokeAsync();
+    }
+
+    private Task CancelAsync() {
+        return IsSubmitting || Mode == DialogMode.Working ? Task.CompletedTask : OnCancel.InvokeAsync();
+    }
+}

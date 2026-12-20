@@ -655,6 +655,43 @@ public sealed class ClaudeAccountServiceTests {
     }
 
     [Test]
+    public async Task SaveMetadataAsync_PendingAddAccountSession_Blocks() {
+        ClaudeAccountProfile profile = ClaudeTestData.CreateProfile(Guid.NewGuid(), "account-a", "org-a");
+        ClaudeTestAccountRepository repository = new(profile) {
+            AddAccountSession = CreatePendingAddAccountSession()
+        };
+        ClaudeAccountService service = CreateService(repository, new(), new(), new(), new());
+
+        ClaudeAccountService.MetadataResult result = await service.UpdateAliasAsync(
+            profile.ProfileId,
+            "Work",
+            CancellationToken.None
+        );
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Saved, Is.False);
+            Assert.That(result.Message, Is.EqualTo("新增帳號進行中，完成或取消後才能變更帳號清單。"));
+            Assert.That(repository.Profiles.Single().Alias, Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task CaptureCurrentProfileAsync_PendingAddAccountSession_ReturnsAddAccountInProgress() {
+        (ClaudeAccountService service, ClaudeTestAccountRepository repository, ClaudeTestProfileStore profileStore,
+            ClaudeTestProcessController _) = CreateCaptureService(IClaudeDesktopProcessController.ProcessStatus.NotRunning);
+        repository.AddAccountSession = CreatePendingAddAccountSession();
+
+        ClaudeAccountService.CaptureResult result = await service.CaptureCurrentProfileAsync(null, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeAccountService.CaptureOutcome.AddAccountInProgress));
+            Assert.That(result.Message, Is.EqualTo("新增帳號進行中，完成或取消後才能保存目前帳號。"));
+            Assert.That(repository.SaveProfileCallCount, Is.Zero);
+            Assert.That(profileStore.Operations, Does.Not.Contain("capture-stable-snapshot"));
+        }
+    }
+
+    [Test]
     public async Task UpdateAliasAsync_SavesTrimmedAliasWithoutChangingProfileRevision() {
         ClaudeAccountProfile profile = ClaudeTestData.CreateProfile(Guid.NewGuid(), "account-a", "org-a");
         ClaudeTestAccountRepository repository = new(profile);
@@ -793,6 +830,24 @@ public sealed class ClaudeAccountServiceTests {
             new ClaudeTestFingerprinter(),
             ClaudeTestData.CreateOperationGate(),
             new ClaudeTestClock()
+        );
+    }
+
+    private static ClaudeAddAccountSession CreatePendingAddAccountSession() {
+        return new(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            ClaudeTestData.Installation.InstallationId,
+            ClaudeTestData.Installation.DataRootFingerprint,
+            ClaudeTestData.Binding,
+            null,
+            null,
+            null,
+            ClaudeAddAccountSession.Stage.AwaitingSignIn,
+            null,
+            ClaudeTestData.Now.AddMinutes(-1),
+            ClaudeTestData.Now,
+            null
         );
     }
 
