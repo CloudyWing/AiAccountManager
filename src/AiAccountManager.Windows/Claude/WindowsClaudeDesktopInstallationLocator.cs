@@ -222,7 +222,10 @@ public sealed class WindowsClaudeDesktopInstallationLocator : IClaudeDesktopInst
             return Failure("observation-not-current");
         }
 
-        return await ResolveSourceAsync(observation, null, cancellationToken);
+        // 安裝驗證與候選掃描是同步作業，移出呼叫端執行緒。取消由 `ResolveSourceAsync` 轉為失敗結果。
+        return await Task.Run(
+            () => ResolveSourceAsync(observation, null, cancellationToken), CancellationToken.None
+        );
     }
 
     /// <inheritdoc />
@@ -235,7 +238,8 @@ public sealed class WindowsClaudeDesktopInstallationLocator : IClaudeDesktopInst
             return Task.FromResult(Failure("binding-invalid"));
         }
 
-        return ResolveSourceAsync(binding.Source, binding, cancellationToken);
+        ClaudeDesktopRootBinding.Observation source = binding.Source;
+        return Task.Run(() => ResolveSourceAsync(source, binding, cancellationToken), CancellationToken.None);
     }
 
     private async Task<IClaudeDesktopInstallationLocator.LocateResult> ResolveSourceAsync(

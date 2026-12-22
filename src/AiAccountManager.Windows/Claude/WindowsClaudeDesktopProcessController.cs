@@ -63,19 +63,27 @@ public sealed class WindowsClaudeDesktopProcessController : IClaudeDesktopProces
     ) {
         ArgumentNullException.ThrowIfNull(installation);
         cancellationToken.ThrowIfCancellationRequested();
+        // 程序列舉與執行檔雜湊會阻塞，不可佔用呼叫端（可能是 UI）執行緒。
+        return Task.Run(() => ReadStatus(installation, cancellationToken), CancellationToken.None);
+    }
+
+    private IClaudeDesktopProcessController.ProcessStatus ReadStatus(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        CancellationToken cancellationToken
+    ) {
         // 逾時後仍在進行的啟動可能隨時啟動程序，此期間無法確認程序狀態，一律回報 Unknown。
         if (pendingLaunchTracker.IsPending) {
-            return Task.FromResult(IClaudeDesktopProcessController.ProcessStatus.Unknown);
+            return IClaudeDesktopProcessController.ProcessStatus.Unknown;
         }
 
         try {
             ValidateInstallation(installation);
         } catch (Exception failure) when (IsProcessAccessFailure(failure) || failure is IOException or ArgumentException) {
-            return Task.FromResult(IClaudeDesktopProcessController.ProcessStatus.Unknown);
+            return IClaudeDesktopProcessController.ProcessStatus.Unknown;
         }
 
         if (!HasSourceEvidence(installation)) {
-            return Task.FromResult(IClaudeDesktopProcessController.ProcessStatus.Unknown);
+            return IClaudeDesktopProcessController.ProcessStatus.Unknown;
         }
 
         ClaudeDesktopProcessEnumerationResult result = EnumerateProcesses(
@@ -84,25 +92,25 @@ public sealed class WindowsClaudeDesktopProcessController : IClaudeDesktopProces
         );
         try {
             if (!result.IsComplete) {
-                return Task.FromResult(IClaudeDesktopProcessController.ProcessStatus.Unknown);
+                return IClaudeDesktopProcessController.ProcessStatus.Unknown;
             }
 
             foreach (IClaudeDesktopProcessHandle process in result.Processes) {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!process.HasExited && !process.HasExpectedIdentity(installation)) {
-                    return Task.FromResult(IClaudeDesktopProcessController.ProcessStatus.Unknown);
+                    return IClaudeDesktopProcessController.ProcessStatus.Unknown;
                 }
             }
 
             foreach (IClaudeDesktopProcessHandle process in result.Processes) {
                 if (!process.HasExited) {
-                    return Task.FromResult(IClaudeDesktopProcessController.ProcessStatus.Running);
+                    return IClaudeDesktopProcessController.ProcessStatus.Running;
                 }
             }
 
-            return Task.FromResult(IClaudeDesktopProcessController.ProcessStatus.NotRunning);
+            return IClaudeDesktopProcessController.ProcessStatus.NotRunning;
         } catch (Exception failure) when (IsProcessAccessFailure(failure)) {
-            return Task.FromResult(IClaudeDesktopProcessController.ProcessStatus.Unknown);
+            return IClaudeDesktopProcessController.ProcessStatus.Unknown;
         } finally {
             DisposeHandles(result.Processes);
         }
@@ -120,6 +128,15 @@ public sealed class WindowsClaudeDesktopProcessController : IClaudeDesktopProces
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        // RmShutdown 與視窗訊息會等到程序回應，整段移出呼叫端（可能是 UI）執行緒。
+        return await Task.Run(() => CloseAsync(installation, timeout, cancellationToken), CancellationToken.None);
+    }
+
+    private async Task<bool> CloseAsync(
+        IClaudeDesktopInstallationLocator.Installation installation,
+        TimeSpan timeout,
+        CancellationToken cancellationToken
+    ) {
         if (pendingLaunchTracker.IsPending) {
             return false;
         }

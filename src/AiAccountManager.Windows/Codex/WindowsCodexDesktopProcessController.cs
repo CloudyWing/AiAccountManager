@@ -15,11 +15,18 @@ public sealed class WindowsCodexDesktopProcessController : ICodexDesktopProcessC
     private const string PackageDirectoryPrefix = "OpenAI.Codex_";
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
     private readonly string windowsAppsDirectory;
+    private readonly Func<Process[]> enumerateProcesses;
 
     /// <summary>
     /// 建立 Codex Desktop 程序控制器。
     /// </summary>
-    public WindowsCodexDesktopProcessController() {
+    public WindowsCodexDesktopProcessController()
+        : this(() => Process.GetProcessesByName(DesktopProcessName)) {
+    }
+
+    internal WindowsCodexDesktopProcessController(Func<Process[]> enumerateProcesses) {
+        ArgumentNullException.ThrowIfNull(enumerateProcesses);
+        this.enumerateProcesses = enumerateProcesses;
         string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         windowsAppsDirectory = string.IsNullOrWhiteSpace(programFiles)
             ? ""
@@ -29,15 +36,20 @@ public sealed class WindowsCodexDesktopProcessController : ICodexDesktopProcessC
     /// <inheritdoc />
     public Task<CodexDesktopProcessStatus> GetStatusAsync(CancellationToken cancellationToken) {
         cancellationToken.ThrowIfCancellationRequested();
+        // 程序列舉與模組路徑讀取會阻塞，不可佔用呼叫端（可能是 UI）執行緒。
+        return Task.Run(() => ReadStatus(cancellationToken), CancellationToken.None);
+    }
+
+    private CodexDesktopProcessStatus ReadStatus(CancellationToken cancellationToken) {
         if (string.IsNullOrWhiteSpace(windowsAppsDirectory)) {
-            return Task.FromResult(CodexDesktopProcessStatus.Unknown);
+            return CodexDesktopProcessStatus.Unknown;
         }
 
         Process[] processes;
         try {
-            processes = Process.GetProcessesByName(DesktopProcessName);
+            processes = enumerateProcesses();
         } catch (Exception failure) when (IsProcessAccessFailure(failure)) {
-            return Task.FromResult(CodexDesktopProcessStatus.Unknown);
+            return CodexDesktopProcessStatus.Unknown;
         }
 
         try {
@@ -54,14 +66,14 @@ public sealed class WindowsCodexDesktopProcessController : ICodexDesktopProcessC
                     if (string.IsNullOrWhiteSpace(executablePath)) {
                         hasUnknown = true;
                     } else if (GetPackageDirectory(executablePath) is not null) {
-                        return Task.FromResult(CodexDesktopProcessStatus.Running);
+                        return CodexDesktopProcessStatus.Running;
                     }
                 } catch (Exception failure) when (IsProcessAccessFailure(failure)) {
                     hasUnknown = true;
                 }
             }
 
-            return Task.FromResult(hasUnknown ? CodexDesktopProcessStatus.Unknown : CodexDesktopProcessStatus.NotRunning);
+            return hasUnknown ? CodexDesktopProcessStatus.Unknown : CodexDesktopProcessStatus.NotRunning;
         } finally {
             foreach (Process process in processes) {
                 process.Dispose();
@@ -78,6 +90,13 @@ public sealed class WindowsCodexDesktopProcessController : ICodexDesktopProcessC
             throw new ArgumentOutOfRangeException(nameof(timeout));
         }
 
+        return await Task.Run(() => CloseAsync(timeout, cancellationToken), CancellationToken.None);
+    }
+
+    private async Task<ICodexDesktopProcessController.CloseResult> CloseAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken
+    ) {
         if (string.IsNullOrWhiteSpace(windowsAppsDirectory)) {
             return new(false, null);
         }
@@ -89,7 +108,7 @@ public sealed class WindowsCodexDesktopProcessController : ICodexDesktopProcessC
             cancellationToken.ThrowIfCancellationRequested();
             Process[] processes;
             try {
-                processes = Process.GetProcessesByName(DesktopProcessName);
+                processes = enumerateProcesses();
             } catch (Exception failure) when (IsProcessAccessFailure(failure)) {
                 return new(false, appUserModelId);
             }

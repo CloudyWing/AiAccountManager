@@ -34,6 +34,53 @@ public sealed class WindowsCodexDesktopAdapterTests {
     }
 
     [Test]
+    public async Task ProcessController_GetStatusAsync_EnumerationBlocks_ReturnsToCallerImmediatelyAsync() {
+        using ManualResetEventSlim release = new();
+        int enumerationThreadId = 0;
+        WindowsCodexDesktopProcessController controller = new(() => {
+            enumerationThreadId = Environment.CurrentManagedThreadId;
+            release.Wait(TimeSpan.FromSeconds(5));
+            return [];
+        });
+        int callerThreadId = Environment.CurrentManagedThreadId;
+
+        Task<CodexDesktopProcessStatus> read = controller.GetStatusAsync(CancellationToken.None);
+        bool completedWhileBlocked = read.IsCompleted;
+        release.Set();
+        CodexDesktopProcessStatus status = await read;
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(completedWhileBlocked, Is.False);
+            Assert.That(enumerationThreadId, Is.Not.EqualTo(callerThreadId));
+            Assert.That(status, Is.EqualTo(CodexDesktopProcessStatus.NotRunning));
+        }
+    }
+
+    [Test]
+    public async Task ProcessController_CloseGracefullyAsync_EnumerationBlocks_ReturnsToCallerImmediatelyAsync() {
+        using ManualResetEventSlim release = new();
+        int enumerationThreadId = 0;
+        WindowsCodexDesktopProcessController controller = new(() => {
+            enumerationThreadId = Environment.CurrentManagedThreadId;
+            release.Wait(TimeSpan.FromSeconds(5));
+            return [];
+        });
+        int callerThreadId = Environment.CurrentManagedThreadId;
+
+        Task<ICodexDesktopProcessController.CloseResult> close =
+            controller.CloseGracefullyAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+        bool completedWhileBlocked = close.IsCompleted;
+        release.Set();
+        ICodexDesktopProcessController.CloseResult result = await close;
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(completedWhileBlocked, Is.False);
+            Assert.That(enumerationThreadId, Is.Not.EqualTo(callerThreadId));
+            Assert.That(result.Closed, Is.True);
+        }
+    }
+
+    [Test]
     public void AuthStore_Parse_RejectsContentWithoutIdentity() {
         using TemporaryDirectory directory = new();
         WindowsCodexDesktopAuthStore store = new(new WindowsCodexLocalAuthIdentityReader(directory.Path));
