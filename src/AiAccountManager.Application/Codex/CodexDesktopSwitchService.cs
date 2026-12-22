@@ -143,7 +143,8 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     }
 
     /// <summary>
-    /// 以交易紀錄中的原始內容還原 `auth.json`，並刪除交易紀錄。
+    /// 處理尚未完成的切換。`auth.json` 不存在或仍是目標帳號的登入時寫回交易紀錄中的原始內容，已換成其他登入時保留目前內容，完成後刪除交易紀錄；
+    /// 無法讀取時不做任何變更並保留紀錄。
     /// </summary>
     /// <param name="cancellationToken">取消作業的權杖。</param>
     /// <returns>還原結果。</returns>
@@ -167,9 +168,7 @@ public sealed class CodexDesktopSwitchService : IDisposable {
                     );
                 }
 
-                await authStore.ReplaceAsync(journal.OriginalAuthContent, CancellationToken.None);
-                await snapshotRepository.DeleteJournalAsync(CancellationToken.None);
-                return new(Outcome.Succeeded, journal.SourceAccountId, "已還原切換前的 Codex Desktop 登入。");
+                return await RecoverStoppedAsync(journal, cancellationToken);
             } finally {
                 ClearJournal(journal);
             }
@@ -212,6 +211,93 @@ public sealed class CodexDesktopSwitchService : IDisposable {
         } catch {
             operationGate.Release();
             throw;
+        }
+    }
+
+    private async Task<OperationResult> RecoverStoppedAsync(
+        ICodexDesktopSnapshotRepository.SwitchJournal journal,
+        CancellationToken cancellationToken
+    ) {
+        // 只有讀取接受取消；開始寫入後做完，取消例外因此代表沒有任何變更。
+        IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(cancellationToken);
+        ICodexDesktopAuthStore.ReadResult current = await authStore.ReadAsync(cancellationToken);
+        try {
+            if (current.Status == CodexLocalAuthReadStatus.FileMissing) {
+                return await RestoreOriginalAsync(journal);
+            }
+
+            CodexAccountProfile? account = null;
+            if (current.Status == CodexLocalAuthReadStatus.Success
+                && current.Content is not null && current.Identity is not null
+            ) {
+                if (current.Content.AsSpan().SequenceEqual(journal.OriginalAuthContent)) {
+                    await EnsureSourceSnapshotAsync(journal, catalog);
+                    await snapshotRepository.DeleteJournalAsync(CancellationToken.None);
+                    return new(Outcome.Succeeded, journal.SourceAccountId, "已還原切換前的 Codex Desktop 登入。");
+                }
+
+                account = FindUniqueAccount(catalog.Accounts, current.Identity)
+                    ?? FindSwitchTarget(catalog.Accounts, journal, current.Identity);
+                if (account is not null) {
+                    await snapshotRepository.SaveAsync(account.AccountId, current.Content, CancellationToken.None);
+                    if (account.AccountId == journal.TargetAccountId) {
+                        return await RestoreOriginalAsync(journal);
+                    }
+                }
+            } else if (current.Status != CodexLocalAuthReadStatus.UnsupportedAuth) {
+                return Failed(
+                    Outcome.CurrentLoginUnavailable,
+                    $"{ReadFailureMessage(current.Status)}尚未還原。請在 Codex Desktop 重新登入或登出後，再還原 Desktop 登入。"
+                );
+            }
+
+            // 目前的登入比交易紀錄新，保留不覆寫。
+            await EnsureSourceSnapshotAsync(journal, catalog);
+            await snapshotRepository.DeleteJournalAsync(CancellationToken.None);
+            string message = "已保留 Codex Desktop 目前的登入，未還原切換前的登入。";
+            CodexAccountProfile? source = catalog.Accounts
+                .FirstOrDefault(candidate => candidate.AccountId == journal.SourceAccountId);
+            if (account is null && source is not null) {
+                message += $"{DisplayName(source)} 的登入仍保存在本工具。";
+            }
+
+            return new(Outcome.Succeeded, account?.AccountId, message);
+        } finally {
+            Clear(current.Content);
+            current.Identity?.Clear();
+        }
+    }
+
+    private async Task<OperationResult> RestoreOriginalAsync(ICodexDesktopSnapshotRepository.SwitchJournal journal) {
+        // 讀取後 Codex Desktop 可能已啟動並更新登入，寫回前再確認一次。
+        if (!await IsStoppedAsync(CancellationToken.None)) {
+            return Failed(
+                Outcome.DesktopNotClosed,
+                "Codex Desktop 在還原期間啟動，尚未還原。請完全結束 Codex Desktop（含系統匣）後再試。"
+            );
+        }
+
+        await authStore.ReplaceAsync(journal.OriginalAuthContent, CancellationToken.None);
+        await snapshotRepository.DeleteJournalAsync(CancellationToken.None);
+        return new(Outcome.Succeeded, journal.SourceAccountId, "已還原切換前的 Codex Desktop 登入。");
+    }
+
+    private async Task EnsureSourceSnapshotAsync(
+        ICodexDesktopSnapshotRepository.SwitchJournal journal,
+        IAccountCatalogRepository.Snapshot catalog
+    ) {
+        // 不寫回原始內容就刪除交易紀錄時，紀錄可能是來源帳號登入的唯一副本。既有快照不覆寫。
+        if (!catalog.Accounts.Any(account => account.AccountId == journal.SourceAccountId)) {
+            return;
+        }
+
+        IReadOnlySet<Guid> saved = await snapshotRepository.ListAsync(CancellationToken.None);
+        if (!saved.Contains(journal.SourceAccountId)) {
+            await snapshotRepository.SaveAsync(
+                journal.SourceAccountId,
+                journal.OriginalAuthContent,
+                CancellationToken.None
+            );
         }
     }
 
@@ -448,6 +534,19 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     ) {
         CodexAccountProfile[] matches = accounts.Where(account => IdentityMatches(identity, account)).ToArray();
         return matches.Length == 1 ? matches[0] : null;
+    }
+
+    private CodexAccountProfile? FindSwitchTarget(
+        IReadOnlyList<CodexAccountProfile> accounts,
+        ICodexDesktopSnapshotRepository.SwitchJournal journal,
+        CodexLocalAuthIdentity identity
+    ) {
+        // 同一身分可能保存成多個帳號，交易紀錄可指出其中哪一個是切換目標。
+        // 切換前的帳號也是同一身分時，無法分辨目前的登入屬於哪一方，視為沒有對應。
+        CodexAccountProfile[] matches = accounts.Where(account => IdentityMatches(identity, account)).ToArray();
+        return Array.Exists(matches, account => account.AccountId == journal.SourceAccountId)
+            ? null
+            : Array.Find(matches, account => account.AccountId == journal.TargetAccountId);
     }
 
     private bool IdentityMatches(CodexLocalAuthReadResult result, CodexAccountProfile account) {

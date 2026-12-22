@@ -13,6 +13,7 @@ namespace CloudyWing.AiAccountManager.Tests.Codex;
 public sealed class CodexDesktopSwitchServiceTests {
     private static readonly CodexAccountProfile AccountA = CreateAccount("acct-a", "Alpha");
     private static readonly CodexAccountProfile AccountB = CreateAccount("acct-b", "Beta");
+    private static readonly CodexAccountProfile AccountC = CreateAccount("acct-c", "Gamma");
 
     internal static CodexDesktopSwitchService CreateRenderingService(IBusyCoordinator? coordinator = null)
         => new Fixture(CodexDesktopProcessStatus.NotRunning, coordinator).Service;
@@ -415,6 +416,23 @@ public sealed class CodexDesktopSwitchServiceTests {
         AssertCancelledBeforeJournal(fixture, result, sessionEnding);
     }
 
+    [Test]
+    public async Task SwitchAsync_SessionEndsAfterCancelledWhileClosing_KeepsLoginWithoutLaunchAsync() {
+        Fixture fixture = CreateSwitchFixture(CodexDesktopProcessStatus.Running);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Process.WhileClosingAsync = token => release.Task.WaitAsync(token);
+        Task<CodexDesktopSwitchService.OperationResult> pending = fixture.Service.SwitchAsync(
+            AccountB.AccountId, CancellationToken.None
+        );
+        fixture.RequestClose(sessionEnding: false);
+
+        fixture.SessionEnding.IsSessionEnding = true;
+        release.TrySetResult();
+        CodexDesktopSwitchService.OperationResult result = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+
+        AssertCancelledBeforeJournal(fixture, result, sessionEnding: true);
+    }
+
     [TestCase("read", false)]
     [TestCase("read", true)]
     [TestCase("snapshot", false)]
@@ -524,6 +542,230 @@ public sealed class CodexDesktopSwitchServiceTests {
         }
     }
 
+    [Test]
+    public async Task RecoverAsync_LoginFileMissing_WritesOriginalAndClearsJournalAsync() {
+        Fixture fixture = CreateRecoveryFixture();
+        fixture.AuthStore.Current = null;
+
+        CodexDesktopSwitchService.OperationResult result = await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(CodexDesktopSwitchService.Outcome.Succeeded));
+            Assert.That(Text(fixture.AuthStore.Current), Is.EqualTo("acct-a|original"));
+            Assert.That(fixture.Snapshots.Journal, Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task RecoverAsync_LoginEqualsOriginal_ClearsJournalWithoutWritingAsync() {
+        Fixture fixture = CreateRecoveryFixture();
+        fixture.AuthStore.Current = Auth("acct-a", "original");
+
+        CodexDesktopSwitchService.OperationResult result = await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(CodexDesktopSwitchService.Outcome.Succeeded));
+            Assert.That(fixture.AuthStore.ReplaceCallCount, Is.Zero);
+            Assert.That(fixture.Snapshots.Journal, Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task RecoverAsync_LoginIsTarget_SavesTargetThenWritesOriginalAsync() {
+        Fixture fixture = CreateRecoveryFixture();
+        fixture.AuthStore.Current = Auth("acct-b", "newer");
+
+        CodexDesktopSwitchService.OperationResult result = await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(CodexDesktopSwitchService.Outcome.Succeeded));
+            Assert.That(Text(fixture.Snapshots.Saved[AccountB.AccountId]), Is.EqualTo("acct-b|newer"));
+            Assert.That(Text(fixture.AuthStore.Current), Is.EqualTo("acct-a|original"));
+            Assert.That(fixture.Snapshots.Journal, Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task RecoverAsync_TargetIdentitySavedTwice_WritesOriginalAsync() {
+        CodexAccountProfile duplicate = AccountB with { AccountId = Guid.NewGuid() };
+        Fixture fixture = CreateRecoveryFixture(accounts: [AccountA, AccountB, duplicate]);
+        fixture.AuthStore.Current = Auth("acct-b", "newer");
+
+        CodexDesktopSwitchService.OperationResult result = await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(CodexDesktopSwitchService.Outcome.Succeeded));
+            Assert.That(Text(fixture.AuthStore.Current), Is.EqualTo("acct-a|original"));
+            Assert.That(Text(fixture.Snapshots.Saved[AccountB.AccountId]), Is.EqualTo("acct-b|newer"));
+            Assert.That(fixture.Snapshots.Saved.Keys, Does.Not.Contain(duplicate.AccountId));
+            Assert.That(fixture.Snapshots.Journal, Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task RecoverAsync_SourceAndTargetShareIdentity_KeepsLoginAsync() {
+        CodexAccountProfile source = AccountB with { AccountId = Guid.NewGuid() };
+        Fixture fixture = CreateRecoveryFixture(source.AccountId, [source, AccountB]);
+        fixture.AuthStore.Current = Auth("acct-b", "newer");
+
+        await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(Text(fixture.AuthStore.Current), Is.EqualTo("acct-b|newer"));
+            Assert.That(fixture.AuthStore.ReplaceCallCount, Is.Zero);
+        }
+    }
+
+    [TestCase("acct-a")]
+    [TestCase("acct-c")]
+    public async Task RecoverAsync_LoginIsOtherSavedAccount_KeepsItAndSavesSnapshotAsync(string current) {
+        Fixture fixture = CreateRecoveryFixture();
+        fixture.AuthStore.Current = Auth(current, "newer");
+        CodexAccountProfile account = current == "acct-a" ? AccountA : AccountC;
+
+        CodexDesktopSwitchService.OperationResult result = await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(CodexDesktopSwitchService.Outcome.Succeeded));
+            Assert.That(result.Message, Does.Contain("已保留 Codex Desktop 目前的登入"));
+            Assert.That(fixture.AuthStore.ReplaceCallCount, Is.Zero);
+            Assert.That(Text(fixture.Snapshots.Saved[account.AccountId]), Is.EqualTo(current + "|newer"));
+            Assert.That(fixture.Snapshots.Journal, Is.Null);
+        }
+    }
+
+    [TestCase(null)]
+    [TestCase(CodexLocalAuthReadStatus.UnsupportedAuth)]
+    public async Task RecoverAsync_LoginNotSavedAccount_KeepsItAndSourceSnapshotAsync(
+        CodexLocalAuthReadStatus? status
+    ) {
+        Fixture fixture = CreateRecoveryFixture();
+        fixture.AuthStore.Current = Auth("acct-unknown", "newer");
+        fixture.AuthStore.ReadStatus = status;
+
+        CodexDesktopSwitchService.OperationResult result = await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(CodexDesktopSwitchService.Outcome.Succeeded));
+            Assert.That(result.Message, Does.Contain("已保留 Codex Desktop 目前的登入"));
+            Assert.That(result.Message, Does.Contain("仍保存在本工具"));
+            Assert.That(fixture.AuthStore.ReplaceCallCount, Is.Zero);
+            Assert.That(Text(fixture.Snapshots.Saved[AccountA.AccountId]), Is.EqualTo("acct-a|original"));
+            Assert.That(fixture.Snapshots.Journal, Is.Null);
+        }
+    }
+
+    [TestCase(CodexLocalAuthReadStatus.SharingViolation)]
+    [TestCase(CodexLocalAuthReadStatus.ChangedDuringRead)]
+    [TestCase(CodexLocalAuthReadStatus.InvalidFormat)]
+    [TestCase(CodexLocalAuthReadStatus.IdentityUnavailable)]
+    [TestCase(CodexLocalAuthReadStatus.ConflictingClaims)]
+    [TestCase(CodexLocalAuthReadStatus.FileTooLarge)]
+    [TestCase(CodexLocalAuthReadStatus.UnsafePath)]
+    [TestCase(CodexLocalAuthReadStatus.AccessDenied)]
+    [TestCase(CodexLocalAuthReadStatus.Unavailable)]
+    public async Task RecoverAsync_LoginUnreadable_KeepsLoginAndJournalAsync(CodexLocalAuthReadStatus status) {
+        Fixture fixture = CreateRecoveryFixture();
+        fixture.AuthStore.Current = Auth("acct-b", "newer");
+        fixture.AuthStore.ReadStatus = status;
+
+        CodexDesktopSwitchService.OperationResult result = await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(CodexDesktopSwitchService.Outcome.CurrentLoginUnavailable));
+            Assert.That(result.Message, Does.Contain("重新登入或登出"));
+            Assert.That(fixture.AuthStore.ReplaceCallCount, Is.Zero);
+            Assert.That(Text(fixture.Snapshots.Journal?.OriginalAuthContent), Is.EqualTo("acct-a|original"));
+        }
+    }
+
+    [TestCase("acct-b")]
+    [TestCase("acct-c")]
+    [TestCase("acct-unknown")]
+    public async Task RecoverAsync_SnapshotSaveFails_KeepsLoginAndJournalAsync(string current) {
+        Fixture fixture = CreateRecoveryFixture();
+        fixture.AuthStore.Current = Auth(current, "newer");
+        fixture.Snapshots.ThrowOnSave = true;
+
+        await Assert.CatchAsync<IOException>(
+            async () => await fixture.Service.RecoverAsync(CancellationToken.None)
+        );
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(fixture.AuthStore.ReplaceCallCount, Is.Zero);
+            Assert.That(Text(fixture.Snapshots.Journal?.OriginalAuthContent), Is.EqualTo("acct-a|original"));
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task RecoverAsync_DesktopStartsBeforeWrite_KeepsLoginAndJournalAsync(bool hasLogin) {
+        Fixture fixture = CreateRecoveryFixture();
+        fixture.AuthStore.Current = hasLogin ? Auth("acct-b", "newer") : null;
+        fixture.AuthStore.OnRead = _ => fixture.Process.Status = CodexDesktopProcessStatus.Running;
+
+        CodexDesktopSwitchService.OperationResult result = await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(CodexDesktopSwitchService.Outcome.DesktopNotClosed));
+            Assert.That(fixture.AuthStore.ReplaceCallCount, Is.Zero);
+            Assert.That(Text(fixture.Snapshots.Journal?.OriginalAuthContent), Is.EqualTo("acct-a|original"));
+        }
+    }
+
+    [TestCase("acct-a|original")]
+    [TestCase("acct-c|newer")]
+    [TestCase("acct-unknown|newer")]
+    public async Task RecoverAsync_KeepingLoginWithoutSourceSnapshot_BackfillsOriginalAsync(string current) {
+        Fixture fixture = CreateRecoveryFixture();
+        fixture.AuthStore.Current = Encoding.UTF8.GetBytes(current);
+
+        await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        Assert.That(Text(fixture.Snapshots.Saved.GetValueOrDefault(AccountA.AccountId)), Is.EqualTo("acct-a|original"));
+    }
+
+    [TestCase("acct-a|original")]
+    [TestCase("acct-c|newer")]
+    [TestCase("acct-unknown|newer")]
+    public async Task RecoverAsync_KeepingLoginWithSourceSnapshot_DoesNotOverwriteItAsync(string current) {
+        Fixture fixture = CreateRecoveryFixture();
+        fixture.AuthStore.Current = Encoding.UTF8.GetBytes(current);
+        fixture.Snapshots.Saved[AccountA.AccountId] = Auth("acct-a", "existing");
+
+        await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        Assert.That(Text(fixture.Snapshots.Saved[AccountA.AccountId]), Is.EqualTo("acct-a|existing"));
+    }
+
+    [Test]
+    public async Task RecoverAsync_SourceNoLongerInCatalog_DoesNotBackfillAsync() {
+        Fixture fixture = CreateRecoveryFixture(Guid.NewGuid());
+        fixture.AuthStore.Current = Auth("acct-unknown", "newer");
+
+        CodexDesktopSwitchService.OperationResult result = await fixture.Service.RecoverAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(CodexDesktopSwitchService.Outcome.Succeeded));
+            Assert.That(result.Message, Does.Not.Contain("仍保存在本工具"));
+            Assert.That(fixture.AuthStore.ReplaceCallCount, Is.Zero);
+            Assert.That(fixture.Snapshots.Saved, Is.Empty);
+            Assert.That(fixture.Snapshots.Journal, Is.Null);
+        }
+    }
+
+    private static Fixture CreateRecoveryFixture(
+        Guid? sourceAccountId = null,
+        CodexAccountProfile[]? accounts = null
+    ) {
+        Fixture fixture = new(CodexDesktopProcessStatus.NotRunning, accounts: accounts);
+        fixture.Snapshots.Journal = new(
+            Guid.NewGuid(), sourceAccountId ?? AccountA.AccountId, AccountB.AccountId,
+            Auth("acct-a", "original"), false, null, new FakeClock().UtcNow
+        );
+        return fixture;
+    }
+
     private static Fixture CreateSwitchFixture(CodexDesktopProcessStatus status) {
         Fixture fixture = new(status);
         fixture.AuthStore.Current = Auth("acct-a", "token-a");
@@ -547,11 +789,15 @@ public sealed class CodexDesktopSwitchServiceTests {
     private sealed class Fixture {
         public const string AppUserModelId = "OpenAI.Codex_fixture!App";
 
-        public Fixture(CodexDesktopProcessStatus status, IBusyCoordinator? coordinator = null) {
+        public Fixture(
+            CodexDesktopProcessStatus status,
+            IBusyCoordinator? coordinator = null,
+            CodexAccountProfile[]? accounts = null
+        ) {
             Coordinator = coordinator ?? new BusyCoordinator();
             Process = new() { Status = status };
             Service = new(
-                new FakeCatalog(AccountA, AccountB),
+                new FakeCatalog(accounts ?? [AccountA, AccountB, AccountC]),
                 Snapshots,
                 AuthStore,
                 Process,
@@ -603,6 +849,8 @@ public sealed class CodexDesktopSwitchServiceTests {
 
         public Action? AfterSaveJournal { get; set; }
 
+        public bool ThrowOnSave { get; set; }
+
         public Task<IReadOnlySet<Guid>> ListAsync(CancellationToken cancellationToken) {
             return Task.FromResult<IReadOnlySet<Guid>>(Saved.Keys.ToHashSet());
         }
@@ -612,6 +860,10 @@ public sealed class CodexDesktopSwitchServiceTests {
         }
 
         public Task SaveAsync(Guid accountId, byte[] content, CancellationToken cancellationToken) {
+            if (ThrowOnSave) {
+                throw new IOException("snapshot save failed");
+            }
+
             Saved[accountId] = content.ToArray();
             AfterSave?.Invoke();
             return Task.CompletedTask;
@@ -650,12 +902,18 @@ public sealed class CodexDesktopSwitchServiceTests {
 
         public Action<int>? OnRead { get; set; }
 
+        public CodexLocalAuthReadStatus? ReadStatus { get; set; }
+
         private int readCount;
 
         public int ReplaceCallCount { get; private set; }
 
         public Task<ICodexDesktopAuthStore.ReadResult> ReadAsync(CancellationToken cancellationToken) {
             OnRead?.Invoke(++readCount);
+            if (ReadStatus is CodexLocalAuthReadStatus status) {
+                return Task.FromResult(new ICodexDesktopAuthStore.ReadResult(status, null, null));
+            }
+
             if (Current is null) {
                 return Task.FromResult(new ICodexDesktopAuthStore.ReadResult(CodexLocalAuthReadStatus.FileMissing, null, null));
             }

@@ -30,7 +30,7 @@
             @if (desktopState?.RecoveryRequired == true) {
                 <MudAlert Severity="Severity.Error" Variant="Variant.Outlined">
                     <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Spacing="2" Wrap="Wrap.Wrap">
-                        <MudText Typo="Typo.body2">偵測到未完成的 Codex Desktop 切換。請完全結束 Codex Desktop 後還原切換前的登入；還原前無法再次切換。</MudText>
+                        <MudText Typo="Typo.body2">偵測到未完成的 Codex Desktop 切換。請完全結束 Codex Desktop 後按「還原 Desktop 登入」；完成前無法再次切換。若已改用其他登入，會保留目前的登入。</MudText>
                         <MudButton Color="Color.Error" Variant="Variant.Text" Disabled="@isSubmitting" OnClick="RecoverDesktopAsync">
                             @(isSubmitting && desktopAction == DesktopAction.Recover ? "正在還原…" : "還原 Desktop 登入")
                         </MudButton>

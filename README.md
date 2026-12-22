@@ -114,7 +114,7 @@ dotnet test .\tests\AiAccountManager.UiTests\AiAccountManager.UiTests.csproj -c 
 - 記錄檔：%LOCALAPPDATA%\AiAccountManager\data\logs 下的 app.log 與 webview-recovery.log
 - Velopack 安裝檔案：%LOCALAPPDATA%\ai-account-manager\current
 
-開啟儀表板或 Codex 頁時，會讀取 Codex Desktop 的 `%USERPROFILE%\.codex\auth.json` 以辨識目前登入的帳號；只有切換帳號時才會寫入。切換會先正常關閉 Codex Desktop，寫入目標帳號的登入快照並確認身分後再重新開啟；失敗時還原原本的登入。CODEX_HOME 路徑以 profile GUID 固定，刪除 profile 會先清除該隔離 home 的 keyring entry。
+開啟儀表板或 Codex 頁時，會讀取 Codex Desktop 的 `%USERPROFILE%\.codex\auth.json` 以辨識目前登入的帳號；只有切換帳號時才會寫入。切換會先正常關閉 Codex Desktop，寫入目標帳號的登入快照並確認身分後再重新開啟；失敗時還原原本的登入。切換中斷後按「還原 Desktop 登入」時，若 Codex Desktop 已改用其他登入，會保留目前的登入。CODEX_HOME 路徑以 profile GUID 固定，刪除 profile 會先清除該隔離 home 的 keyring entry。
 
 ## 本機封裝
 
