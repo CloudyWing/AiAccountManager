@@ -1,5 +1,7 @@
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Notifications;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Desktop;
@@ -10,7 +12,7 @@ public sealed class NotificationDedupStoreTests {
     public async Task SaveAsync_NewStoreInstance_RestoresSentCycles() {
         string root = Path.Combine(Path.GetTempPath(), "AiAccountManagerTests", Guid.NewGuid().ToString("N"));
         try {
-            AtomicJsonFileStore files = new(new CurrentUserDataDirectory(root));
+            AtomicFileStore files = new(WindowsServiceCollectionExtensions.CreateDataDirectory(root));
             JsonNotificationDedupStore first = new(files);
             _ = await first.LoadAsync(CancellationToken.None);
             await first.SaveAsync(["codex/example/five-hour/cycle"], CancellationToken.None);

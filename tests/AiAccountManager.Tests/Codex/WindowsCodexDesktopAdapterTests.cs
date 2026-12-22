@@ -3,7 +3,9 @@ using System.Text.Json;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Windows.Codex;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Codex;
@@ -44,8 +46,8 @@ public sealed class WindowsCodexDesktopAdapterTests {
     [Test]
     public async Task SnapshotRepository_RoundTripsSnapshotsAndJournalWithoutPlaintextOnDisk() {
         using TemporaryDirectory directory = new();
-        CurrentUserDataDirectory dataDirectory = new(directory.Path);
-        WindowsCodexDesktopSnapshotRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(directory.Path);
+        WindowsCodexDesktopSnapshotRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         Guid accountId = Guid.NewGuid();
         byte[] content = Encoding.UTF8.GetBytes(AuthJson("fixture-secret-account"));
 

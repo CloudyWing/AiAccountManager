@@ -2,6 +2,7 @@ using System.Text.Json;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Application.Agy;
 
@@ -35,7 +36,7 @@ public sealed class AgyQuotaService {
 
     private readonly IAgyUsageClient usageClient;
     private readonly IAgyQuotaRepository quotaRepository;
-    private readonly ExclusiveOperationCoordinator operationCoordinator;
+    private readonly IBusyCoordinator operationCoordinator;
     private readonly IClock clock;
     private readonly SemaphoreSlim refreshGate = new(1, 1);
     private readonly Lock stateLock = new();
@@ -55,7 +56,7 @@ public sealed class AgyQuotaService {
     public AgyQuotaService(
         IAgyUsageClient usageClient,
         IAgyQuotaRepository quotaRepository,
-        ExclusiveOperationCoordinator operationCoordinator,
+        IBusyCoordinator operationCoordinator,
         IClock clock
     ) {
         this.usageClient = usageClient;
@@ -158,7 +159,7 @@ public sealed class AgyQuotaService {
         await refreshGate.WaitAsync(cancellationToken);
         try {
             await using IOperationLease lease = await operationCoordinator
-                .EnterProfileOrQuotaOperationAsync(cancellationToken);
+                .BeginOperationAsync(new BusyOperationOptions(), cancellationToken);
             return await RefreshCoreAsync(trigger, lease.CancellationToken);
         } finally {
             refreshGate.Release();

@@ -3,6 +3,7 @@ using System.Text.Json;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Windows.Codex;
 
@@ -17,8 +18,8 @@ public sealed class WindowsCodexProfileStorage : ICodexProfileStorage {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) {
         WriteIndented = true
     };
-    private readonly CurrentUserDataDirectory dataDirectory;
-    private readonly AtomicJsonFileStore fileStore;
+    private readonly UserDataDirectory dataDirectory;
+    private readonly AtomicFileStore fileStore;
 
     /// <summary>
     /// 初始化 Codex 帳號資料儲存體。
@@ -26,8 +27,8 @@ public sealed class WindowsCodexProfileStorage : ICodexProfileStorage {
     /// <param name="dataDirectory">使用者資料目錄。</param>
     /// <param name="fileStore">交易紀錄的原子檔案儲存體。</param>
     public WindowsCodexProfileStorage(
-        CurrentUserDataDirectory dataDirectory,
-        AtomicJsonFileStore fileStore
+        UserDataDirectory dataDirectory,
+        AtomicFileStore fileStore
     ) {
         this.dataDirectory = dataDirectory;
         this.fileStore = fileStore;
@@ -132,7 +133,7 @@ public sealed class WindowsCodexProfileStorage : ICodexProfileStorage {
             }
 
             string relativePath = Path.Combine(TransactionRelativeRoot, fileName);
-            AtomicJsonFileStore.ReadResult read = await fileStore.ReadAsync(relativePath, cancellationToken);
+            FileReadResult read = await fileStore.ReadAsync(relativePath, cancellationToken);
             if (!read.Exists) {
                 continue;
             }
@@ -189,7 +190,7 @@ public sealed class WindowsCodexProfileStorage : ICodexProfileStorage {
             }
 
             string relativePath = Path.Combine(TransactionRelativeRoot, fileName);
-            AtomicJsonFileStore.ReadResult read = await fileStore.ReadAsync(relativePath, cancellationToken);
+            FileReadResult read = await fileStore.ReadAsync(relativePath, cancellationToken);
             if (!read.Exists) {
                 continue;
             }
@@ -236,17 +237,17 @@ public sealed class WindowsCodexProfileStorage : ICodexProfileStorage {
         }
 
         string relativePath = GetTransactionRelativePath(transaction.TransactionId);
-        AtomicJsonFileStore.ReadResult existing = await fileStore
+        FileReadResult existing = await fileStore
             .ReadAsync(relativePath, cancellationToken);
         byte[] content = JsonSerializer.SerializeToUtf8Bytes(transaction, JsonOptions);
-        AtomicJsonFileStore.WriteResult write = await fileStore.WriteAsync(
+        AtomicWriteResult write = await fileStore.SaveExpectedAsync(
             relativePath,
             existing.Exists ? existing.Sha256 : null,
             content,
             IsValidTransaction,
             cancellationToken
         );
-        if (!write.Saved) {
+        if (write.Status != AtomicWriteStatus.Saved) {
             throw new IOException("Profile transaction journal changed while it was being updated.");
         }
     }
@@ -255,7 +256,7 @@ public sealed class WindowsCodexProfileStorage : ICodexProfileStorage {
     public async Task DeleteTransactionAsync(Guid transactionId, CancellationToken cancellationToken) {
         cancellationToken.ThrowIfCancellationRequested();
         string relativePath = GetTransactionRelativePath(transactionId);
-        AtomicJsonFileStore.ReadResult existing = await fileStore
+        FileReadResult existing = await fileStore
             .ReadAsync(relativePath, cancellationToken);
         if (!existing.Exists) {
             return;

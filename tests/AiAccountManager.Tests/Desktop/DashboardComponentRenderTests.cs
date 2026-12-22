@@ -1,5 +1,22 @@
 using System.Net;
 using System.Text.RegularExpressions;
+using CloudyWing.AiAccountManager.Application.Accounts;
+using CloudyWing.AiAccountManager.Application.Agy;
+using CloudyWing.AiAccountManager.Application.Claude;
+using CloudyWing.AiAccountManager.Application.Codex;
+using CloudyWing.AiAccountManager.Application.Notifications;
+using CloudyWing.AiAccountManager.Application.Operations;
+using CloudyWing.AiAccountManager.Application.Recommendations;
+using CloudyWing.AiAccountManager.Application.Runtime;
+using CloudyWing.AiAccountManager.Application.Settings;
+using CloudyWing.AiAccountManager.Desktop;
+using CloudyWing.AiAccountManager.Desktop.Components.Dashboard;
+using CloudyWing.AiAccountManager.Desktop.Components.Pages;
+using CloudyWing.AiAccountManager.Desktop.Components.Shared;
+using CloudyWing.AiAccountManager.Tests.Agy;
+using CloudyWing.AiAccountManager.Tests.Claude;
+using CloudyWing.AiAccountManager.Tests.Codex;
+using CloudyWing.DesktopKit.Core;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.AspNetCore.Components.Web;
@@ -10,22 +27,6 @@ using Microsoft.JSInterop;
 using MudBlazor;
 using MudBlazor.Services;
 using NUnit.Framework;
-using CloudyWing.AiAccountManager.Application.Accounts;
-using CloudyWing.AiAccountManager.Application.Agy;
-using CloudyWing.AiAccountManager.Application.Claude;
-using CloudyWing.AiAccountManager.Application.Codex;
-using CloudyWing.AiAccountManager.Application.Operations;
-using CloudyWing.AiAccountManager.Application.Runtime;
-using CloudyWing.AiAccountManager.Application.Settings;
-using CloudyWing.AiAccountManager.Application.Recommendations;
-using CloudyWing.AiAccountManager.Application.Notifications;
-using CloudyWing.AiAccountManager.Desktop;
-using CloudyWing.AiAccountManager.Desktop.Components.Dashboard;
-using CloudyWing.AiAccountManager.Desktop.Components.Pages;
-using CloudyWing.AiAccountManager.Desktop.Components.Shared;
-using CloudyWing.AiAccountManager.Tests.Agy;
-using CloudyWing.AiAccountManager.Tests.Claude;
-using CloudyWing.AiAccountManager.Tests.Codex;
 
 namespace CloudyWing.AiAccountManager.Tests.Desktop;
 
@@ -1339,7 +1340,7 @@ public sealed class DashboardComponentRenderTests {
                 new QuotaResponseParser(),
                 CodexFingerprinter,
                 clock,
-                new ExclusiveOperationCoordinator()
+                new BusyCoordinator()
             );
 
             ClaudeProfile = ClaudeTestData.CreateProfile(
@@ -1394,7 +1395,7 @@ public sealed class DashboardComponentRenderTests {
                 null
             ));
             ClaudeTestClock claudeClock = new() { UtcNow = Now };
-            ClaudeOperationGate claudeOperationGate = new(new ExclusiveOperationCoordinator());
+            ClaudeOperationGate claudeOperationGate = new(new BusyCoordinator());
             ClaudeAccountService claudeAccounts = new(
                 ClaudeAccountRepository,
                 ClaudeInstallationLocator,
@@ -1418,7 +1419,7 @@ public sealed class DashboardComponentRenderTests {
             AgyQuota = new(
                 AgyClient,
                 AgyRepository,
-                new ExclusiveOperationCoordinator(),
+                new BusyCoordinator(),
                 new AgyTestClock { UtcNow = Now }
             );
             Reader = new(codexIdentity, CodexQuota, claudeAccounts, ClaudeQuota, AgyQuota, CodexCatalog);

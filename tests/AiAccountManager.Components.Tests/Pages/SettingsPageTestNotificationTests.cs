@@ -4,6 +4,7 @@ using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Desktop;
 using CloudyWing.AiAccountManager.Desktop.Components.Pages;
 using CloudyWing.AiAccountManager.Desktop.Components.Settings;
+using CloudyWing.DesktopKit.MudBlazor;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
@@ -79,6 +80,8 @@ public sealed class SettingsPageTestNotificationTests : ComponentTestBase {
         await settings.InitializeAsync(CancellationToken.None);
         Context.Services.AddSingleton(settings);
         Context.Services.AddSingleton<ILowQuotaTestNotificationService>(service);
+        Context.Services.AddSingleton<IThemePreferenceStore, SettingsThemePreferenceStore>();
+        Context.Services.AddDesktopKitMudBlazor();
         Context.ComponentFactories.AddStub<UpdateSettings>();
         Context.Render<MudPopoverProvider>();
         snackbars = Context.Render<MudSnackbarProvider>();

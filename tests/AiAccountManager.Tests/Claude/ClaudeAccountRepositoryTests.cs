@@ -6,8 +6,11 @@ using System.Text.Json.Serialization;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Windows.Claude;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Security;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
+using CloudyWing.DesktopKit.Security;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Claude;
@@ -22,8 +25,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task SaveProfileAsync_F002_PersistsWalAndShmBeforeLeaseBufferCleanup() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
         SecurityIdentifier currentSid = WindowsIdentity.GetCurrent().User
             ?? throw new InvalidOperationException("The test process has no Windows user SID.");
@@ -111,8 +114,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task LoadDesktopSnapshotAsync_F002_MapsLegacyMissingSidecarFieldsToVersionZero() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
         SecurityIdentifier currentSid = WindowsIdentity.GetCurrent().User
             ?? throw new InvalidOperationException("The test process has no Windows user SID.");
@@ -122,7 +125,7 @@ public sealed class WindowsClaudeAccountRepositoryTests {
             ProvenanceSchemaVersion = 0
         };
         WriteCatalog(appDataPath, profile);
-        DpapiSecretProtector protector = new();
+        DpapiSecretProtector protector = WindowsServiceCollectionExtensions.CreateSecretProtector();
         string snapshotPath = Path.Combine(
             appDataPath,
             "claude-profiles",
@@ -166,8 +169,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task SaveProfileAsync_F002_RejectsLegacySnapshotWithoutSidecarExistenceEvidence() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         IClaudeDesktopInstallationLocator.Installation installation = workspace.Installation;
         SecurityIdentifier currentSid = WindowsIdentity.GetCurrent().User
             ?? throw new InvalidOperationException("The test process has no Windows user SID.");
@@ -184,8 +187,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task SaveProfileAsync_F002_PreservesExplicitlyAbsentSidecarsInVersionOneSnapshot() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         SecurityIdentifier currentSid = WindowsIdentity.GetCurrent().User
             ?? throw new InvalidOperationException("The test process has no Windows user SID.");
         ClaudeAccountProfile profile = CreateProfile(workspace.Installation, currentSid.Value, revision: 1);
@@ -225,8 +228,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task LoadSwitchTransactionAsync_MapsUnknownStagesToRecoverableRollbackState() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         string journalPath = Path.Combine(appDataPath, "claude-profiles", "switch-transaction.json");
         Directory.CreateDirectory(Path.GetDirectoryName(journalPath)!);
 
@@ -256,8 +259,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task SaveSwitchTransactionAsync_T303_RoundTripsHistoryPreparationStartedStage() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeSwitchTransaction transaction = new ClaudeSwitchTransaction(
             Guid.NewGuid(),
             ProfileId,
@@ -285,8 +288,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     [Test]
     public async Task SaveSwitchTransactionAsync_SwitchFailureCode_RoundTripsAndRejectsOverlongValue() {
         using WindowsClaudeTestWorkspace workspace = new();
-        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeSwitchTransaction transaction = new(
             Guid.NewGuid(), ProfileId, AccountId, 2, 1, workspace.Installation.InstallationId,
             ClaudeSwitchTransaction.Stage.RecoveryRequired, ClaudeTestData.Now.AddMinutes(-1), ClaudeTestData.Now,
@@ -309,8 +312,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task SaveSwitchTransactionAsync_NullSwitchFailureCode_RemainsReadableByPublishedStrictReader() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeSwitchTransaction transaction = new(
             Guid.NewGuid(), ProfileId, AccountId, 2, 1, workspace.Installation.InstallationId,
             ClaudeSwitchTransaction.Stage.RecoveryRequired, ClaudeTestData.Now.AddMinutes(-1), ClaudeTestData.Now,
@@ -343,8 +346,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task SaveSwitchTransactionAsync_RestoreVerified_RoundTripsAndIsOmittedWhenFalse() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeSwitchTransaction transaction = new(
             Guid.NewGuid(), ProfileId, AccountId, 2, 1, workspace.Installation.InstallationId,
             ClaudeSwitchTransaction.Stage.RecoveryRequired, ClaudeTestData.Now.AddMinutes(-1), ClaudeTestData.Now,
@@ -363,8 +366,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task SaveSwitchTransactionAsync_AuthRestoreCookiesOnly_RoundTripsAndIsOmittedWhenFalse() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeSwitchTransaction transaction = new(
             Guid.NewGuid(), ProfileId, AccountId, 2, 1, workspace.Installation.InstallationId,
             ClaudeSwitchTransaction.Stage.RecoveryRequired, ClaudeTestData.Now.AddMinutes(-1), ClaudeTestData.Now,
@@ -389,8 +392,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task SaveAddAccountSessionAsync_RoundTripsProtectedSession() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeAddAccountSession session = CreateAddAccountSession(
             workspace.Installation,
             ClaudeAddAccountSession.Stage.AwaitingSignIn,
@@ -428,8 +431,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     [Test]
     public async Task SaveAddAccountSessionAsync_RejectsReplacingPendingSessionWithDifferentId() {
         using WindowsClaudeTestWorkspace workspace = new();
-        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeAddAccountSession pending = CreateAddAccountSession(
             workspace.Installation,
             ClaudeAddAccountSession.Stage.AwaitingSignIn,
@@ -454,8 +457,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     [Test]
     public async Task SaveAddAccountSessionAsync_AllowsNewSessionAfterTerminal() {
         using WindowsClaudeTestWorkspace workspace = new();
-        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeAddAccountSession cancelled = CreateAddAccountSession(
             workspace.Installation,
             ClaudeAddAccountSession.Stage.Cancelled,
@@ -482,8 +485,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     [Test]
     public async Task SaveAddAccountSessionAsync_AllowsRewritingTerminalSessionFailureCode() {
         using WindowsClaudeTestWorkspace workspace = new();
-        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeAddAccountSession completed = CreateAddAccountSession(
             workspace.Installation,
             ClaudeAddAccountSession.Stage.Completed,
@@ -503,8 +506,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     [Test]
     public async Task SaveAddAccountSessionAsync_RejectsInconsistentOriginalProfile() {
         using WindowsClaudeTestWorkspace workspace = new();
-        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeAddAccountSession session = CreateAddAccountSession(
             workspace.Installation,
             ClaudeAddAccountSession.Stage.Prepared,
@@ -527,8 +530,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     [Test]
     public async Task SaveAddAccountSessionAsync_PendingCleanups_RoundTripsAndRecreatesInstallation() {
         using WindowsClaudeTestWorkspace workspace = new();
-        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeAddAccountSession session = CreateAddAccountSession(
             workspace.Installation,
             ClaudeAddAccountSession.Stage.Cancelled,
@@ -562,8 +565,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task LoadAddAccountSessionAsync_JournalWithoutPendingCleanupsField_ReadsAsEmptyList() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeAddAccountSession session = CreateAddAccountSession(
             workspace.Installation,
             ClaudeAddAccountSession.Stage.Cancelled,
@@ -588,8 +591,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     [Test]
     public async Task SaveAddAccountSessionAsync_InvalidPendingCleanups_IsRejected() {
         using WindowsClaudeTestWorkspace workspace = new();
-        CurrentUserDataDirectory dataDirectory = new(Path.Combine(workspace.RootPath, "application-data"));
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeAddAccountSession session = CreateAddAccountSession(
             workspace.Installation,
             ClaudeAddAccountSession.Stage.Cancelled,
@@ -641,7 +644,7 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     private static bool RewriteAddAccountJournalPayload(string appDataPath, Func<JsonObject, bool> edit) {
         string journalPath = Path.Combine(appDataPath, "claude-profiles", "add-account-session.json");
         JsonObject envelope = JsonNode.Parse(File.ReadAllBytes(journalPath))!.AsObject();
-        DpapiSecretProtector protector = new();
+        DpapiSecretProtector protector = WindowsServiceCollectionExtensions.CreateSecretProtector();
         byte[] protectedPayload = Convert.FromBase64String(envelope["protectedPayloadBase64"]!.GetValue<string>());
         byte[] plaintext = protector.Unprotect(protectedPayload);
         try {
@@ -686,7 +689,7 @@ public sealed class WindowsClaudeAccountRepositoryTests {
         using JsonDocument envelope = JsonDocument.Parse(File.ReadAllBytes(journalPath));
         byte[] protectedPayload = Convert.FromBase64String(envelope.RootElement.GetProperty("protectedPayloadBase64").GetString()!);
         try {
-            return new DpapiSecretProtector().Unprotect(protectedPayload);
+            return WindowsServiceCollectionExtensions.CreateSecretProtector().Unprotect(protectedPayload);
         } finally {
             CryptographicOperations.ZeroMemory(protectedPayload);
         }
@@ -716,8 +719,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
         ClaudeSwitchTransaction.Stage initialStage, int increment, bool allowed
     ) {
         using WindowsClaudeTestWorkspace workspace = new();
-        CurrentUserDataDirectory directory = new(Path.Combine(workspace.RootPath, "application-data"));
-        WindowsClaudeAccountRepository repository = new(directory, new AtomicJsonFileStore(directory));
+        UserDataDirectory directory = WindowsServiceCollectionExtensions.CreateDataDirectory(Path.Combine(workspace.RootPath, "application-data"));
+        WindowsClaudeAccountRepository repository = new(directory, new AtomicFileStore(directory));
         ClaudeSwitchTransaction transaction = new(
             Guid.NewGuid(), ProfileId, AccountId, 2, 1, workspace.Installation.InstallationId,
             initialStage, ClaudeTestData.Now.AddMinutes(-1), ClaudeTestData.Now, null,
@@ -762,8 +765,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task SaveCatalogMetadataAsync_ReordersRenamesAndDeletesOnlyRemovedSnapshots() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeAccountProfile first = CreateCatalogProfile(Guid.NewGuid(), "first@example.test");
         ClaudeAccountProfile second = CreateCatalogProfile(Guid.NewGuid(), "second@example.test");
         ClaudeAccountProfile removed = CreateCatalogProfile(Guid.NewGuid(), "removed@example.test");
@@ -793,8 +796,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task SaveCatalogMetadataAsync_RejectsChangesBeyondAlias() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeAccountProfile profile = CreateCatalogProfile(Guid.NewGuid(), "first@example.test");
         WriteCatalog(appDataPath, profile);
         IClaudeAccountRepository.Snapshot catalog = await repository.LoadProfilesAsync(CancellationToken.None);
@@ -815,8 +818,8 @@ public sealed class WindowsClaudeAccountRepositoryTests {
     public async Task SaveCatalogMetadataAsync_StaleHashReturnsConflictWithoutWriting() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        WindowsClaudeAccountRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         ClaudeAccountProfile profile = CreateCatalogProfile(Guid.NewGuid(), "first@example.test");
         WriteCatalog(appDataPath, profile);
 

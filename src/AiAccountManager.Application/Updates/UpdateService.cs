@@ -1,6 +1,7 @@
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Settings;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Application.Updates;
 
@@ -11,7 +12,7 @@ public sealed class UpdateService {
     private static readonly TimeSpan ApplyWaitTimeout = TimeSpan.FromSeconds(30);
     private readonly ISettingsRepository settingsRepository;
     private readonly IUpdateAdapter updateAdapter;
-    private readonly ExclusiveOperationCoordinator operationCoordinator;
+    private readonly IBusyCoordinator operationCoordinator;
     private readonly CodexQuotaScheduler quotaScheduler;
     private readonly SettingsService? settingsService;
     private readonly UpdateFeedApplyCoordinator? feedCoordinator;
@@ -32,7 +33,7 @@ public sealed class UpdateService {
     public UpdateService(
         ISettingsRepository settingsRepository,
         IUpdateAdapter updateAdapter,
-        ExclusiveOperationCoordinator operationCoordinator,
+        IBusyCoordinator operationCoordinator,
         CodexQuotaScheduler quotaScheduler,
         SettingsService? settingsService = null,
         UpdateFeedApplyCoordinator? feedCoordinator = null
@@ -180,7 +181,7 @@ public sealed class UpdateService {
             bool handoffStarted = false;
             try {
                 await using IAsyncDisposable updateLease = await operationCoordinator
-                    .EnterUpdateApplyAsync(applyWait.Token);
+                    .AcquireExclusiveAsync(applyWait.Token);
                 applyWait.Token.ThrowIfCancellationRequested();
                 using (IDisposable? feedLease = feedCoordinator is null
                     ? null

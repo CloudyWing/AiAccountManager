@@ -7,6 +7,7 @@ using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Desktop.Components.Pages;
+using CloudyWing.DesktopKit.Core;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
@@ -222,7 +223,7 @@ public sealed class AgyPageTests : ComponentTestBase {
         AgyQuotaService quotaService = new(
             usageClient,
             repository,
-            new ExclusiveOperationCoordinator(),
+            new BusyCoordinator(),
             new FakeClock()
         );
         Context.Services.AddSingleton(settings);

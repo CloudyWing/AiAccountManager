@@ -5,6 +5,7 @@ using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Definitions;
 using FlaUI.Core.Tools;
 using NUnit.Framework;
+using PackageSession = CloudyWing.DesktopKit.Testing.Desktop.DesktopAppSession;
 
 namespace CloudyWing.AiAccountManager.UiTests;
 
@@ -83,9 +84,9 @@ public sealed class AgyPageTests {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan RefreshStartTimeout = TimeSpan.FromSeconds(5);
 
-    private DesktopAppSession? session;
+    private PackageSession? session;
 
-    private DesktopAppSession Session => session ?? throw new InvalidOperationException("Desktop 程式尚未啟動。");
+    private PackageSession Session => session ?? throw new InvalidOperationException("Desktop 程式尚未啟動。");
 
     [OneTimeSetUp]
     public void LaunchApplication() {

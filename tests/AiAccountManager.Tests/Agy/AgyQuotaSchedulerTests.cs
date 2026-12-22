@@ -3,6 +3,7 @@ using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Tests.Codex;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Agy;
@@ -18,7 +19,7 @@ public sealed class AgyQuotaSchedulerTests {
         service = new AgyQuotaService(
             client,
             new AgyTestQuotaRepository(),
-            new ExclusiveOperationCoordinator(),
+            new BusyCoordinator(),
             new AgyTestClock()
         );
     }
@@ -115,7 +116,7 @@ public sealed class AgyQuotaSchedulerTests {
         AgyQuotaService faultingService = new(
             client,
             new AgyTestQuotaRepository(),
-            new ExclusiveOperationCoordinator(),
+            new BusyCoordinator(),
             throwingClock
         );
         using AgyQuotaScheduler scheduler = new(settings, faultingService);

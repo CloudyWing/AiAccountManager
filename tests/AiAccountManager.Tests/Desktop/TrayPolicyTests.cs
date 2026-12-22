@@ -5,13 +5,6 @@ namespace CloudyWing.AiAccountManager.Tests.Desktop;
 
 [TestFixture]
 public sealed class TrayPolicyTests {
-    [TestCase(false, false, false)]
-    [TestCase(true, false, true)]
-    [TestCase(true, true, false)]
-    public void ShouldHideOnClose_UsesConfiguredCloseAndExitState(bool minimize, bool exit, bool expected) {
-        Assert.That(TrayPolicy.ShouldHideOnClose(minimize, exit), Is.EqualTo(expected));
-    }
-
     [TestCase(false, false, true, false)]
     [TestCase(false, true, true, true)]
     [TestCase(true, false, true, true)]

@@ -83,8 +83,7 @@ public sealed class AgyQuotaScheduler : IDisposable {
     private async Task ExecuteLoopAsync(CancellationToken stoppingToken) {
         try {
             await RefreshAsync(stoppingToken);
-        } catch (OperationCanceledException) {
-            // 排程停止，或應用程式停止而取消作業時，結束迴圈。
+        } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
             return;
         }
 
@@ -134,7 +133,7 @@ public sealed class AgyQuotaScheduler : IDisposable {
 
             try {
                 await RefreshAsync(stoppingToken);
-            } catch (OperationCanceledException) {
+            } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                 return;
             }
         }
@@ -143,10 +142,10 @@ public sealed class AgyQuotaScheduler : IDisposable {
     private async Task RefreshAsync(CancellationToken cancellationToken) {
         try {
             _ = await quotaService.RefreshAsync(AgyRefreshTrigger.Scheduled, cancellationToken);
-        } catch (OperationCanceledException) {
+        } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
-            // 失敗狀態與退避由服務記錄，排程器只進入下一個間隔。
+            // 失敗狀態與退避由服務記錄；協調器停止接受作業而取消的本輪也在此結束。排程器只進入下一個間隔。
         }
     }
 

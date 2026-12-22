@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Codex;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Windows.Storage;
 
@@ -12,33 +13,33 @@ public sealed class JsonAccountCatalogRepository : IAccountCatalogRepository {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) {
         WriteIndented = true
     };
-    private readonly AtomicJsonFileStore fileStore;
+    private readonly AtomicFileStore fileStore;
 
     /// <summary>
     /// 初始化帳號目錄儲存庫。
     /// </summary>
     /// <param name="fileStore">原子檔案儲存體。</param>
-    public JsonAccountCatalogRepository(AtomicJsonFileStore fileStore) {
+    public JsonAccountCatalogRepository(AtomicFileStore fileStore) {
         this.fileStore = fileStore;
     }
 
     /// <inheritdoc />
     public async Task<IAccountCatalogRepository.Snapshot> LoadAsync(CancellationToken cancellationToken) {
-        AtomicJsonFileStore.ReadResult file = await fileStore
+        FileReadResult file = await fileStore
             .ReadAsync(FilePath, cancellationToken);
         if (!file.Exists) {
             byte[] emptyCatalog = JsonSerializer.SerializeToUtf8Bytes(new CatalogDocument(1, []), JsonOptions);
-            AtomicJsonFileStore.WriteResult write = await fileStore
-                .WriteAsync(FilePath, null, emptyCatalog, IsValidDocument, cancellationToken);
-            if (write.Conflict) {
+            AtomicWriteResult write = await fileStore
+                .SaveExpectedAsync(FilePath, null, emptyCatalog, IsValidDocument, cancellationToken);
+            if (write.Status == AtomicWriteStatus.Conflict) {
                 return await LoadAsync(cancellationToken);
             }
 
-            return new IAccountCatalogRepository.Snapshot([], write.Sha256);
+            return new IAccountCatalogRepository.Snapshot([], write.Sha256!);
         }
 
         CatalogDocument document = DeserializeAndValidate(file.Content);
-        return new IAccountCatalogRepository.Snapshot(document.Accounts, file.Sha256);
+        return new IAccountCatalogRepository.Snapshot(document.Accounts, file.Sha256!);
     }
 
     /// <inheritdoc />
@@ -54,13 +55,13 @@ public sealed class JsonAccountCatalogRepository : IAccountCatalogRepository {
         }
 
         byte[] content = JsonSerializer.SerializeToUtf8Bytes(document, JsonOptions);
-        AtomicJsonFileStore.WriteResult write = await fileStore
-            .WriteAsync(FilePath, expectedSha256, content, IsValidDocument, cancellationToken);
-        if (!write.Saved) {
-            return new IAccountCatalogRepository.SaveResult(false, null, write.Conflict);
+        AtomicWriteResult write = await fileStore
+            .SaveExpectedAsync(FilePath, expectedSha256, content, IsValidDocument, cancellationToken);
+        if (write.Status != AtomicWriteStatus.Saved) {
+            return new IAccountCatalogRepository.SaveResult(false, null, write.Status == AtomicWriteStatus.Conflict);
         }
 
-        return new IAccountCatalogRepository.SaveResult(true, new IAccountCatalogRepository.Snapshot(accounts.ToArray(), write.Sha256), false);
+        return new IAccountCatalogRepository.SaveResult(true, new IAccountCatalogRepository.Snapshot(accounts.ToArray(), write.Sha256!), false);
     }
 
     private static CatalogDocument DeserializeAndValidate(byte[] content) {

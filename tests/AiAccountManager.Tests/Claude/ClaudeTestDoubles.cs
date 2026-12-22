@@ -4,6 +4,7 @@ using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Security;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Claude;
@@ -121,7 +122,7 @@ internal static class ClaudeTestData {
     }
 
     public static ClaudeOperationGate CreateOperationGate() {
-        return new(new ExclusiveOperationCoordinator());
+        return new(new BusyCoordinator());
     }
 }
 

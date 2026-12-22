@@ -1,15 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Reflection;
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
-using Microsoft.AspNetCore.Components.Web.HtmlRendering;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using Microsoft.JSInterop;
-using MudBlazor;
-using MudBlazor.Services;
-using NUnit.Framework;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Codex;
@@ -22,6 +13,16 @@ using CloudyWing.AiAccountManager.Desktop.Components.Claude;
 using CloudyWing.AiAccountManager.Desktop.Components.Codex;
 using CloudyWing.AiAccountManager.Desktop.Components.Pages;
 using CloudyWing.AiAccountManager.Tests.Codex;
+using CloudyWing.DesktopKit.Core;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Components.Web.HtmlRendering;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
+using MudBlazor;
+using MudBlazor.Services;
+using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Claude;
 
@@ -1237,7 +1238,7 @@ public sealed class ClaudeComponentRenderTests {
         FakeProcessController processController = new(processStatus);
         FakeOAuthClient oauthClient = new() { ProfileOutcome = profileOutcome };
         FakeIdentityFingerprinter identityFingerprinter = new();
-        ClaudeOperationGate operationGate = new(new ExclusiveOperationCoordinator());
+        ClaudeOperationGate operationGate = new(new BusyCoordinator());
         quotaRepository ??= new();
         ClaudeSessionHistorySyncService historyService = new(new FakeSessionHistoryStore(throwOnCleanup));
 

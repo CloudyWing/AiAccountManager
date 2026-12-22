@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Windows.Codex;
 
@@ -8,12 +9,12 @@ namespace CloudyWing.AiAccountManager.Windows.Codex;
 public sealed class JsonCodexResetCreditAttemptRepository : ICodexResetCreditAttemptRepository {
     private const string FilePath = "codex-reset-credit-attempts.json";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
-    private readonly AtomicJsonFileStore store;
+    private readonly AtomicFileStore store;
     private readonly SemaphoreSlim gate = new(1, 1);
 
     /// <summary>建立儲存庫。</summary>
     /// <param name="store">原子檔案儲存體。</param>
-    public JsonCodexResetCreditAttemptRepository(AtomicJsonFileStore store) { this.store = store; }
+    public JsonCodexResetCreditAttemptRepository(AtomicFileStore store) { this.store = store; }
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<CodexResetCreditAttempt>> LoadAsync(CancellationToken cancellationToken) {
@@ -48,7 +49,7 @@ public sealed class JsonCodexResetCreditAttemptRepository : ICodexResetCreditAtt
     }
 
     private async Task<(List<CodexResetCreditAttempt> Items, string? Hash)> ReadAsync(CancellationToken token) {
-        AtomicJsonFileStore.ReadResult file = await store.ReadAsync(FilePath, token);
+        FileReadResult file = await store.ReadAsync(FilePath, token);
         if (!file.Exists) { return ([], null); }
         Document? document = JsonSerializer.Deserialize<Document>(file.Content, JsonOptions);
         if (document?.SchemaVersion != 1 || document.Attempts is null
@@ -62,8 +63,8 @@ public sealed class JsonCodexResetCreditAttemptRepository : ICodexResetCreditAtt
 
     private async Task WriteAsync(List<CodexResetCreditAttempt> items, string? hash, CancellationToken token) {
         byte[] content = JsonSerializer.SerializeToUtf8Bytes(new Document(1, items), JsonOptions);
-        AtomicJsonFileStore.WriteResult result = await store.WriteAsync(FilePath, hash, content, _ => true, token);
-        if (!result.Saved) { throw new IOException("自動使用紀錄已變更，無法保存。"); }
+        AtomicWriteResult result = await store.SaveExpectedAsync(FilePath, hash, content, _ => true, token);
+        if (result.Status != AtomicWriteStatus.Saved) { throw new IOException("自動使用紀錄已變更，無法保存。"); }
     }
 
     private sealed record Document(int SchemaVersion, List<CodexResetCreditAttempt> Attempts);

@@ -16,6 +16,7 @@ namespace CloudyWing.AiAccountManager.Application.Settings;
 /// <param name="IsCodexResetNewsEnabled">是否啟用 Codex 重置消息。</param>
 /// <param name="AutoUseResetCredits">是否自動使用即將到期的重置券。</param>
 /// <param name="AutoUseResetCreditsMinutes">到期前自動使用的分鐘數。</param>
+/// <param name="StartMinimizedWithWindows">開機啟動時是否不顯示主視窗；舊設定檔缺少此欄位時為是。</param>
 public sealed record AppSettings(
     int SchemaVersion,
     int QuotaRefreshIntervalMinutes,
@@ -27,7 +28,8 @@ public sealed record AppSettings(
     int LowQuotaThresholdPercent = 20,
     bool IsCodexResetNewsEnabled = true,
     bool AutoUseResetCredits = false,
-    int AutoUseResetCreditsMinutes = 30
+    int AutoUseResetCreditsMinutes = 30,
+    bool StartMinimizedWithWindows = true
 ) {
     /// <summary>
     /// 目前支援的設定檔版本。

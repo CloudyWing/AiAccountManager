@@ -5,8 +5,16 @@ using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Application.Updates;
 using CloudyWing.AiAccountManager.Tests.Codex;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
+using AtomicFileStore = CloudyWing.DesktopKit.Core.AtomicFileStore;
+using JsonSettingsStoreOfAppSettings = CloudyWing.DesktopKit.Core.JsonSettingsStore<CloudyWing.AiAccountManager.Application.Settings.AppSettings>;
+using UserDataDirectory = CloudyWing.DesktopKit.Core.UserDataDirectory;
+using BusyCoordinator = CloudyWing.DesktopKit.Core.BusyCoordinator;
+using BusyOperationOptions = CloudyWing.DesktopKit.Core.BusyOperationOptions;
+using IOperationLease = CloudyWing.DesktopKit.Core.IOperationLease;
 
 namespace CloudyWing.AiAccountManager.Tests.Updates;
 
@@ -119,7 +127,7 @@ public sealed class UpdateServiceTests {
         using (harness.Scheduler) {
             await harness.Service.CheckAsync(CancellationToken.None);
             await harness.Service.DownloadAsync(CancellationToken.None);
-            IOperationLease lease = await harness.Coordinator.EnterProfileOrQuotaOperationAsync(CancellationToken.None);
+            IOperationLease lease = await harness.Coordinator.BeginOperationAsync(new BusyOperationOptions(), CancellationToken.None);
             Task<UpdateServiceState> apply = harness.Service.ApplyAsync(CancellationToken.None);
             ISettingsRepository.Snapshot stored = await harness.Context.SettingsRepository.LoadAsync(CancellationToken.None);
             await harness.Context.SettingsRepository.SaveAsync(stored.Settings with { UpdateFeedUrl = "https://updates.example.test/b" }, stored.Sha256, CancellationToken.None);
@@ -258,7 +266,7 @@ public sealed class UpdateServiceTests {
         using (harness.Scheduler) {
             await harness.Service.CheckAsync(CancellationToken.None);
             await harness.Service.DownloadAsync(CancellationToken.None);
-            IOperationLease lease = await harness.Coordinator.EnterProfileOrQuotaOperationAsync(CancellationToken.None);
+            IOperationLease lease = await harness.Coordinator.BeginOperationAsync(new BusyOperationOptions(), CancellationToken.None);
             Task<UpdateServiceState> apply = harness.Service.ApplyAsync(CancellationToken.None);
             bool saved = await harness.Settings.SaveAsync(harness.Settings.Settings! with { UpdateFeedUrl = "https://updates.example.test/b" }, CancellationToken.None);
             await lease.DisposeAsync();
@@ -312,7 +320,7 @@ public sealed class UpdateServiceTests {
         using (harness.Scheduler) {
             _ = await harness.Service.CheckAsync(CancellationToken.None);
             _ = await harness.Service.DownloadAsync(CancellationToken.None);
-            IOperationLease quotaLease = await harness.Coordinator.EnterProfileOrQuotaOperationAsync(
+            IOperationLease quotaLease = await harness.Coordinator.BeginAccountOperationAsync(
                 Guid.NewGuid(),
                 CancellationToken.None
             );
@@ -462,9 +470,9 @@ public sealed class UpdateServiceTests {
         string dataRoot = Path.Combine(Path.GetTempPath(), "AiAccountManagerTests", Guid.NewGuid().ToString("N"));
 
         try {
-            CurrentUserDataDirectory dataDirectory = new(dataRoot);
-            AtomicJsonFileStore fileStore = new(dataDirectory);
-            JsonSettingsRepository settingsRepository = new(fileStore);
+            UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(dataRoot);
+            AtomicFileStore fileStore = new(dataDirectory);
+            JsonSettingsRepository settingsRepository = new(fileStore, NullLogger<JsonSettingsStoreOfAppSettings>.Instance);
             JsonAccountCatalogRepository catalogRepository = new(fileStore);
             const string feedUrl = "https://updates.example.test/channel/stable?ring=preview";
 
@@ -504,7 +512,7 @@ public sealed class UpdateServiceTests {
             await settingsService.InitializeAsync(CancellationToken.None);
 
             QuotaTestContext testContext = new(includeAccount: false);
-            ExclusiveOperationCoordinator coordinator = new();
+            BusyCoordinator coordinator = new();
             CodexQuotaService quotaService = new(
                 catalogRepository,
                 new JsonQuotaSnapshotRepository(fileStore),
@@ -556,7 +564,7 @@ internal sealed class UpdateHarness {
         ControlledSettingsRepository repository,
         FakeStartupRegistration startup,
         FakeUpdateAdapter adapter,
-        ExclusiveOperationCoordinator coordinator,
+        BusyCoordinator coordinator,
         SettingsService settings,
         CodexQuotaScheduler scheduler,
         UpdateService service
@@ -579,7 +587,7 @@ internal sealed class UpdateHarness {
 
     public FakeUpdateAdapter Adapter { get; }
 
-    public ExclusiveOperationCoordinator Coordinator { get; }
+    public BusyCoordinator Coordinator { get; }
 
     public SettingsService Settings { get; }
 
@@ -589,7 +597,7 @@ internal sealed class UpdateHarness {
 
     public static async Task<UpdateHarness> CreateAsync(string? feedUrl, bool coordinated = false) {
         QuotaTestContext context = new(updateFeedUrl: feedUrl, includeAccount: false);
-        ExclusiveOperationCoordinator coordinator = new();
+        BusyCoordinator coordinator = new();
         UpdateFeedApplyCoordinator? feedCoordinator = coordinated ? new() : null;
         ControlledSettingsRepository repository = new(context.SettingsRepository);
         FakeStartupRegistration startup = new();
@@ -610,7 +618,7 @@ internal sealed class FakeStartupRegistration : SettingsService.IStartupRegistra
         return null;
     }
 
-    public void SetEnabled(bool enabled) { }
+    public void SetEnabled(bool enabled, bool startMinimized) { }
 
     public void Restore(string? value) { }
 }

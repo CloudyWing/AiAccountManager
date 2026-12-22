@@ -1,8 +1,11 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using CloudyWing.AiAccountManager.Application.Codex;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Security;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
+using CloudyWing.DesktopKit.Security;
 
 namespace CloudyWing.AiAccountManager.Windows.Codex;
 
@@ -17,8 +20,8 @@ public sealed class WindowsCodexDesktopSnapshotRepository : ICodexDesktopSnapsho
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) {
         WriteIndented = true
     };
-    private readonly AtomicJsonFileStore fileStore;
-    private readonly DpapiSecretProtector secretProtector = new();
+    private readonly AtomicFileStore fileStore;
+    private readonly DpapiSecretProtector secretProtector = WindowsServiceCollectionExtensions.CreateSecretProtector();
     private readonly string dataRootPath;
 
     /// <summary>
@@ -27,8 +30,8 @@ public sealed class WindowsCodexDesktopSnapshotRepository : ICodexDesktopSnapsho
     /// <param name="dataDirectory">應用程式資料目錄。</param>
     /// <param name="fileStore">提供原子 JSON 寫入的檔案 store。</param>
     public WindowsCodexDesktopSnapshotRepository(
-        CurrentUserDataDirectory dataDirectory,
-        AtomicJsonFileStore fileStore
+        UserDataDirectory dataDirectory,
+        AtomicFileStore fileStore
     ) {
         ArgumentNullException.ThrowIfNull(dataDirectory);
         this.fileStore = fileStore ?? throw new ArgumentNullException(nameof(fileStore));
@@ -54,7 +57,7 @@ public sealed class WindowsCodexDesktopSnapshotRepository : ICodexDesktopSnapsho
 
     /// <inheritdoc />
     public async Task<byte[]?> LoadAsync(Guid accountId, CancellationToken cancellationToken) {
-        AtomicJsonFileStore.ReadResult file = await fileStore
+        FileReadResult file = await fileStore
             .ReadAsync(GetSnapshotRelativePath(accountId), cancellationToken);
         if (!file.Exists) {
             return null;
@@ -86,7 +89,7 @@ public sealed class WindowsCodexDesktopSnapshotRepository : ICodexDesktopSnapsho
 
     /// <inheritdoc />
     public async Task<ICodexDesktopSnapshotRepository.SwitchJournal?> LoadJournalAsync(CancellationToken cancellationToken) {
-        AtomicJsonFileStore.ReadResult file = await fileStore.ReadAsync(JournalRelativePath, cancellationToken);
+        FileReadResult file = await fileStore.ReadAsync(JournalRelativePath, cancellationToken);
         if (!file.Exists) {
             return null;
         }
@@ -143,15 +146,15 @@ public sealed class WindowsCodexDesktopSnapshotRepository : ICodexDesktopSnapsho
         Func<byte[], bool> validate,
         CancellationToken cancellationToken
     ) {
-        AtomicJsonFileStore.ReadResult existing = await fileStore.ReadAsync(relativePath, cancellationToken);
-        AtomicJsonFileStore.WriteResult write = await fileStore.WriteAsync(
+        FileReadResult existing = await fileStore.ReadAsync(relativePath, cancellationToken);
+        AtomicWriteResult write = await fileStore.SaveExpectedAsync(
             relativePath,
             existing.Exists ? existing.Sha256 : null,
             content,
             validate,
             cancellationToken
         );
-        if (!write.Saved) {
+        if (write.Status != AtomicWriteStatus.Saved) {
             throw new IOException("Codex Desktop snapshot data was changed by another operation.");
         }
     }

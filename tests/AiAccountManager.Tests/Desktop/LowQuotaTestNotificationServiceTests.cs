@@ -146,9 +146,6 @@ public sealed class LowQuotaTestNotificationServiceTests {
     private sealed class FakeTray : ITrayService {
         private readonly object sync = new();
         private readonly List<bool> calls = [];
-        public event EventHandler? OpenRequested { add { } remove { } }
-        public event EventHandler? ExitRequested { add { } remove { } }
-        public event EventHandler? BalloonClicked { add { } remove { } }
         public bool ThrowOnSetVisible { get; set; }
         public bool[] Calls {
             get {
@@ -165,7 +162,6 @@ public sealed class LowQuotaTestNotificationServiceTests {
                 calls.Add(visible);
             }
         }
-        public void ShowBalloon(string title, string message) { }
         public void Dispose() { }
     }
 

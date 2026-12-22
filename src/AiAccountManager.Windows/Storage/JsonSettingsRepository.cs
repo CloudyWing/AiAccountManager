@@ -1,5 +1,7 @@
 using System.Text.Json;
 using CloudyWing.AiAccountManager.Application.Settings;
+using CloudyWing.DesktopKit.Core;
+using Microsoft.Extensions.Logging;
 
 namespace CloudyWing.AiAccountManager.Windows.Storage;
 
@@ -8,36 +10,54 @@ namespace CloudyWing.AiAccountManager.Windows.Storage;
 /// </summary>
 public sealed class JsonSettingsRepository : ISettingsRepository {
     private const string FilePath = "settings.json";
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) {
-        WriteIndented = true
-    };
-    private readonly AtomicJsonFileStore fileStore;
+    private readonly JsonSettingsStore<AppSettings> settingsStore;
 
     /// <summary>
     /// 初始化設定儲存庫。
     /// </summary>
     /// <param name="fileStore">原子檔案儲存體。</param>
-    public JsonSettingsRepository(AtomicJsonFileStore fileStore) {
-        this.fileStore = fileStore;
+    /// <param name="logger">設定儲存體使用的記錄器。</param>
+    public JsonSettingsRepository(AtomicFileStore fileStore, ILogger<JsonSettingsStore<AppSettings>> logger) {
+        ArgumentNullException.ThrowIfNull(logger);
+        JsonSettingsStoreOptions<AppSettings> options = new() {
+            SerializerOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web) {
+                WriteIndented = true
+            },
+            Validate = settings => settings.IsValid(out _),
+            Versioning = new JsonSettingsVersioning(AppSettings.CurrentSchemaVersion) {
+                VersionPath = ["schemaVersion"]
+            }
+        };
+        settingsStore = new JsonSettingsStore<AppSettings>(fileStore, FilePath, () => AppSettings.Defaults, options, logger);
     }
 
     /// <inheritdoc />
     public async Task<ISettingsRepository.Snapshot> LoadAsync(CancellationToken cancellationToken) {
-        AtomicJsonFileStore.ReadResult file = await fileStore
-            .ReadAsync(FilePath, cancellationToken);
-        if (!file.Exists) {
-            byte[] defaults = JsonSerializer.SerializeToUtf8Bytes(AppSettings.Defaults, JsonOptions);
-            AtomicJsonFileStore.WriteResult write = await fileStore
-                .WriteAsync(FilePath, null, defaults, IsValidDocument, cancellationToken);
-            if (write.Conflict) {
-                return await LoadAsync(cancellationToken);
-            }
+        JsonSettingsLoadResult<AppSettings> load = await settingsStore.LoadAsync(cancellationToken);
+        switch (load.Status) {
+            case JsonSettingsLoadStatus.Loaded:
+            case JsonSettingsLoadStatus.Migrated:
+                return new ISettingsRepository.Snapshot(load.Value!, load.Sha256!);
+            case JsonSettingsLoadStatus.NotFound:
+                return await CreateDefaultsAsync(cancellationToken);
+            case JsonSettingsLoadStatus.Corrupt:
+            case JsonSettingsLoadStatus.UnsupportedVersion:
+            case JsonSettingsLoadStatus.MigrationFailed:
+                if (load.Error is JsonException parseFailure) {
+                    // 解析失敗一律以確切型別 JsonException 回報；套件回報的可能是其內部子類別，保留為內部例外。
+                    throw new JsonException(
+                        parseFailure.Message,
+                        parseFailure.Path,
+                        parseFailure.LineNumber,
+                        parseFailure.BytePositionInLine,
+                        parseFailure
+                    );
+                }
 
-            return new ISettingsRepository.Snapshot(AppSettings.Defaults, write.Sha256);
+                throw new InvalidDataException("設定檔內容無效。", load.Error);
+            default:
+                throw new InvalidDataException("無法載入設定檔。", load.Error);
         }
-
-        AppSettings settings = DeserializeAndValidate(file.Content);
-        return new ISettingsRepository.Snapshot(settings, file.Sha256);
     }
 
     /// <inheritdoc />
@@ -51,37 +71,25 @@ public sealed class JsonSettingsRepository : ISettingsRepository {
             throw new ArgumentException(validationError, nameof(settings));
         }
 
-        byte[] content = JsonSerializer.SerializeToUtf8Bytes(settings, JsonOptions);
-        AtomicJsonFileStore.WriteResult write = await fileStore
-            .WriteAsync(FilePath, expectedSha256, content, IsValidDocument, cancellationToken);
-        if (!write.Saved) {
-            return new ISettingsRepository.SaveResult(false, null, write.Conflict);
+        JsonSettingsSaveResult<AppSettings> save = await settingsStore.SaveAsync(settings, expectedSha256, cancellationToken);
+        if (save.Status != JsonSettingsSaveStatus.Saved) {
+            return new ISettingsRepository.SaveResult(false, null, save.Status == JsonSettingsSaveStatus.Conflict);
         }
 
-        return new ISettingsRepository.SaveResult(true, new ISettingsRepository.Snapshot(settings, write.Sha256), false);
+        return new ISettingsRepository.SaveResult(true, new ISettingsRepository.Snapshot(settings, save.Sha256!), false);
     }
 
-    private static AppSettings DeserializeAndValidate(byte[] content) {
-        AppSettings? settings = JsonSerializer.Deserialize<AppSettings>(content, JsonOptions);
-        if (settings is null) {
-            throw new InvalidDataException("設定檔內容無效。");
+    private async Task<ISettingsRepository.Snapshot> CreateDefaultsAsync(CancellationToken cancellationToken) {
+        JsonSettingsSaveResult<AppSettings> save = await settingsStore
+            .SaveAsync(AppSettings.Defaults, null, cancellationToken);
+        if (save.Status == JsonSettingsSaveStatus.Conflict) {
+            return await LoadAsync(cancellationToken);
         }
 
-        if (!settings.IsValid(out string error)) {
-            throw new InvalidDataException(error);
+        if (save.Status != JsonSettingsSaveStatus.Saved) {
+            throw new InvalidDataException("無法建立預設設定檔。", save.Error);
         }
 
-        return settings;
-    }
-
-    private static bool IsValidDocument(byte[] content) {
-        try {
-            _ = DeserializeAndValidate(content);
-            return true;
-        } catch (JsonException) {
-            return false;
-        } catch (InvalidDataException) {
-            return false;
-        }
+        return new ISettingsRepository.Snapshot(AppSettings.Defaults, save.Sha256!);
     }
 }

@@ -14,9 +14,14 @@
 
   <ItemGroup>
     <PackageReference Include="bunit" />
+    <PackageReference Include="CloudyWing.DesktopKit.Testing.Components" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="NUnit" />
     <PackageReference Include="NUnit3TestAdapter" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="CloudyWing.DesktopKit.Testing.Components" />
   </ItemGroup>
 
   <ItemGroup>

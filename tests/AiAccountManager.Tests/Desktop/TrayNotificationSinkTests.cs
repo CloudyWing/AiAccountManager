@@ -1,5 +1,6 @@
 using CloudyWing.AiAccountManager.Application.Notifications;
 using CloudyWing.AiAccountManager.Desktop;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Desktop;
@@ -122,14 +123,19 @@ public sealed class TrayNotificationSinkTests {
         }
     }
 
-    private sealed class FakeTray : ITrayService {
-        public event EventHandler? OpenRequested { add { } remove { } }
-        public event EventHandler? ExitRequested { add { } remove { } }
-        public event EventHandler? BalloonClicked;
+    private sealed class FakeTray : IUserNotificationService {
+        private string? data;
+
+        public event EventHandler<UserNotificationClickedEventArgs>? Clicked;
+
         public int SentCount { get; private set; }
-        public void SetVisible(bool visible) { }
-        public void ShowBalloon(string title, string message) => SentCount++;
-        public void Dispose() { }
-        public void Click() => BalloonClicked?.Invoke(this, EventArgs.Empty);
+
+        public bool TryShow(UserNotification notification) {
+            data = notification.Data;
+            SentCount++;
+            return true;
+        }
+
+        public void Click() => Clicked?.Invoke(this, new UserNotificationClickedEventArgs(data));
     }
 }

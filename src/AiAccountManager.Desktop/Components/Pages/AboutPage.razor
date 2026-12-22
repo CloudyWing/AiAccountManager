@@ -1,0 +1,66 @@
+@page "/about"
+@using System.IO
+@using CloudyWing.DesktopKit.Core
+@using Microsoft.Web.WebView2.Core
+@inject UserDataDirectory DataDirectory
+@inject IExternalLauncher Launcher
+@inject SettingsService SettingsState
+@inject ISnackbar Snackbar
+
+<PageTitle>關於</PageTitle>
+<MudStack Spacing="4" Class="page-stack">
+    <MudText Typo="Typo.h4">關於</MudText>
+    <AboutSection AppName="@AppIdentity.DisplayName"
+                  Version="@version"
+                  BuildItems="@buildItems"
+                  LogDirectory="@logDirectory"
+                  AdditionalDiagnosticItems="@additionalItems"
+                  Notices="@notices" />
+    <div>
+        <MudButton Variant="Variant.Outlined" OnClick="OpenDataDirectoryAsync">開啟資料資料夾</MudButton>
+    </div>
+</MudStack>
+
+@code {
+    private const string OpenFailureMessage = "無法開啟資料資料夾，請再試一次。";
+
+    private static readonly IReadOnlyList<DiagnosticItem> buildItems = [
+        new() { Label = "專案網址", Value = "https://github.com/CloudyWing/AiAccountManager" }
+    ];
+
+    private string version = "";
+    private string logDirectory = "";
+    private IReadOnlyList<DiagnosticItem> additionalItems = [];
+    private IReadOnlyList<ThirdPartyNotice> notices = [];
+
+    protected override void OnInitialized() {
+        version = ApplicationVersion.FromAssembly(typeof(App).Assembly);
+        logDirectory = Path.Combine(DataDirectory.FullPath, "logs");
+        notices = ThirdPartyNoticeCatalog.Load();
+        // 只列出來源種類。自訂網址可能含內部主機名稱，不放進可複製的診斷資訊。
+        string feed = string.IsNullOrWhiteSpace(SettingsState.Settings?.UpdateFeedUrl) ? "預設" : "自訂";
+        additionalItems = [
+            new() { Label = "WebView2 版本", Value = GetWebViewVersion() },
+            new() { Label = "更新來源", Value = feed }
+        ];
+    }
+
+    private static string GetWebViewVersion() {
+        try {
+            return CoreWebView2Environment.GetAvailableBrowserVersionString();
+        } catch (Exception) {
+            return "無法取得";
+        }
+    }
+
+    private async Task OpenDataDirectoryAsync() {
+        try {
+            ExternalLaunchStatus status = await Launcher.OpenFolderAsync(DataDirectory.EnsureCreated());
+            if (status != ExternalLaunchStatus.Started) {
+                Snackbar.Add(OpenFailureMessage, Severity.Error);
+            }
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            Snackbar.Add(OpenFailureMessage, Severity.Error);
+        }
+    }
+}

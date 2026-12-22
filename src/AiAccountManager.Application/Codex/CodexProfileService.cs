@@ -4,6 +4,7 @@ using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Security;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Application.Codex;
 
@@ -19,7 +20,7 @@ public sealed class CodexProfileService {
     private readonly IExternalBrowserLauncher browserLauncher;
     private readonly IIdentityFingerprinter identityFingerprinter;
     private readonly IClock clock;
-    private readonly ExclusiveOperationCoordinator operationCoordinator;
+    private readonly IBusyCoordinator operationCoordinator;
     private readonly CodexQuotaService? quotaService;
 
     /// <summary>
@@ -40,7 +41,7 @@ public sealed class CodexProfileService {
         IExternalBrowserLauncher browserLauncher,
         IIdentityFingerprinter identityFingerprinter,
         IClock clock,
-        ExclusiveOperationCoordinator operationCoordinator,
+        IBusyCoordinator operationCoordinator,
         CodexQuotaService? quotaService = null
     ) {
         this.catalogRepository = catalogRepository;
@@ -71,7 +72,7 @@ public sealed class CodexProfileService {
         Guid accountId = Guid.NewGuid();
         Guid transactionId = Guid.NewGuid();
         await using IOperationLease operationLease = await operationCoordinator
-            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken);
+            .BeginAccountOperationAsync(accountId, cancellationToken);
         using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operationLease.CancellationToken);
         cancellationToken = operationCancellation.Token;
 
@@ -256,7 +257,7 @@ public sealed class CodexProfileService {
         CancellationToken cancellationToken
     ) {
         await using IOperationLease operationLease = await operationCoordinator
-            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken);
+            .BeginAccountOperationAsync(accountId, cancellationToken);
         using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operationLease.CancellationToken);
         cancellationToken = operationCancellation.Token;
         IAccountCatalogRepository.Snapshot catalog = await catalogRepository
@@ -306,7 +307,7 @@ public sealed class CodexProfileService {
         }
 
         await using IOperationLease operationLease = await operationCoordinator
-            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken);
+            .BeginAccountOperationAsync(accountId, cancellationToken);
         using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             operationLease.CancellationToken
@@ -351,7 +352,7 @@ public sealed class CodexProfileService {
     public async Task RemoveAsync(Guid accountId, CancellationToken cancellationToken) {
         quotaService?.CancelRefresh(accountId);
         await using IOperationLease operationLease = await operationCoordinator
-            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken);
+            .BeginAccountOperationAsync(accountId, cancellationToken);
         using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, operationLease.CancellationToken);
         cancellationToken = operationCancellation.Token;
         IAccountCatalogRepository.Snapshot catalog = await catalogRepository
@@ -516,7 +517,7 @@ public sealed class CodexProfileService {
             .LoadPendingAddCleanupTransactionsAsync(cancellationToken);
         foreach (CodexProfileTransaction pending in pendingTransactions) {
             await using IOperationLease cleanupLease = await operationCoordinator
-                .EnterProfileOrQuotaOperationAsync(pending.AccountId, cancellationToken);
+                .BeginAccountOperationAsync(pending.AccountId, cancellationToken);
             using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 cleanupLease.CancellationToken

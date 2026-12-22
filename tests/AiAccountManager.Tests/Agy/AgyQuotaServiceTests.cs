@@ -1,6 +1,7 @@
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Agy;
 using CloudyWing.AiAccountManager.Application.Operations;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Agy;
@@ -12,7 +13,7 @@ public sealed class AgyQuotaServiceTests {
     private AgyTestUsageClient client = null!;
     private AgyTestQuotaRepository repository = null!;
     private AgyTestClock clock = null!;
-    private ExclusiveOperationCoordinator coordinator = null!;
+    private BusyCoordinator coordinator = null!;
     private AgyQuotaService service = null!;
 
     [SetUp]
@@ -20,7 +21,7 @@ public sealed class AgyQuotaServiceTests {
         client = new AgyTestUsageClient();
         repository = new AgyTestQuotaRepository();
         clock = new AgyTestClock();
-        coordinator = new ExclusiveOperationCoordinator();
+        coordinator = new BusyCoordinator();
         service = new AgyQuotaService(client, repository, coordinator, clock);
     }
 
@@ -848,7 +849,7 @@ public sealed class AgyQuotaServiceTests {
 
     [Test]
     public async Task RefreshAsync_WhileUpdateApplyReserved_WaitsUntilReleased() {
-        IAsyncDisposable updateLease = await coordinator.EnterUpdateApplyAsync(CancellationToken.None);
+        IAsyncDisposable updateLease = await coordinator.AcquireExclusiveAsync(CancellationToken.None);
 
         Task<AgyQuotaSnapshot.View> refresh = service.RefreshAsync(AgyRefreshTrigger.Manual, CancellationToken.None);
         await Task.Delay(200);

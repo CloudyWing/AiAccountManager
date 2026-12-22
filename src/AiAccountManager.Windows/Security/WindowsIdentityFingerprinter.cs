@@ -1,17 +1,18 @@
 using System.Security.Cryptography;
 using CloudyWing.AiAccountManager.Application.Security;
-using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
+using CloudyWing.DesktopKit.Security;
 
 namespace CloudyWing.AiAccountManager.Windows.Security;
 
 internal sealed class WindowsIdentityFingerprinter : IIdentityFingerprinter, IDisposable {
-    private readonly CurrentUserDataDirectory dataDirectory;
+    private readonly UserDataDirectory dataDirectory;
     private readonly DpapiSecretProtector secretProtector;
     private readonly Lock sync = new();
     private byte[]? identityKey;
 
     internal WindowsIdentityFingerprinter(
-        CurrentUserDataDirectory dataDirectory,
+        UserDataDirectory dataDirectory,
         DpapiSecretProtector secretProtector
     ) {
         this.dataDirectory = dataDirectory;

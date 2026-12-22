@@ -8,6 +8,7 @@ using CloudyWing.AiAccountManager.Desktop.Components.Dashboard;
 using CloudyWing.AiAccountManager.Tests.Agy;
 using CloudyWing.AiAccountManager.Tests.Claude;
 using CloudyWing.AiAccountManager.Tests.Codex;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Desktop;
@@ -66,13 +67,13 @@ public sealed class CodexDashboardNavigationTests {
             new QuotaResponseParser(),
             fingerprinter,
             clock,
-            new ExclusiveOperationCoordinator()
+            new BusyCoordinator()
         );
         (ClaudeAccountService claudeAccounts, ClaudeQuotaService claudeQuota) = CreateClaudeServices();
         AgyQuotaService agyQuota = new(
             new AgyTestUsageClient(),
             new AgyTestQuotaRepository(),
-            new ExclusiveOperationCoordinator(),
+            new BusyCoordinator(),
             new AgyTestClock()
         );
         DashboardOverviewReader reader = new(identityService, quotaService, claudeAccounts, claudeQuota, agyQuota);
