@@ -540,10 +540,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Configuration
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -571,10 +571,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Configuration.Abstractions
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -602,10 +602,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Configuration.Binder
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -633,10 +633,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Configuration.CommandLine
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -664,10 +664,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Configuration.EnvironmentVariables
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -695,10 +695,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Configuration.FileExtensions
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -726,10 +726,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Configuration.Json
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -757,10 +757,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Configuration.UserSecrets
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -788,10 +788,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.DependencyInjection
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -850,10 +850,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Diagnostics
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -881,10 +881,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Diagnostics.Abstractions
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -912,10 +912,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.FileProviders.Abstractions
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1005,10 +1005,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.FileProviders.Physical
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1036,10 +1036,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.FileSystemGlobbing
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1067,10 +1067,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Hosting
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1098,10 +1098,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Hosting.Abstractions
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1191,10 +1191,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Logging
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1222,10 +1222,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Logging.Abstractions
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1253,10 +1253,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Logging.Configuration
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1284,10 +1284,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Logging.Console
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1315,10 +1315,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Logging.Debug
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1346,10 +1346,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Logging.EventLog
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1377,10 +1377,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Logging.EventSource
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -1439,10 +1439,10 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Options.ConfigurationExtensions
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
@@ -3016,7 +3016,7 @@ You are solely responsible for determining the appropriateness of using and dist
 
 ## Microsoft.Web.WebView2
 
-- Version: 1.0.4314.35
+- Version: 1.0.4402.50
 - License: BSD-3-Clause
 
 Copyright (C) Microsoft Corporation. All rights reserved.
@@ -3207,10 +3207,10 @@ SOFTWARE.
 
 ## System.Security.Cryptography.ProtectedData
 
-- Version: 10.0.13
+- Version: 10.0.16
 - License: MIT
 
-License source: https://github.com/dotnet/dotnet/blob/4099f83977f4d29604a9aeb971fb0a7bc1d5f699/LICENSE.TXT
+License source: https://github.com/dotnet/dotnet/blob/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT
 
 The MIT License (MIT)
 
