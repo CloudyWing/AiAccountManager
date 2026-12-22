@@ -183,7 +183,8 @@ public sealed class ClaudeQuotaService {
                     "此帳號的登入資料已遺失或失效，請用「新增帳號」重新登入此帳號。"
                 );
                 return await SaveResultAsync(
-            result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken);
+                    result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken
+                );
             }
 
             IReadOnlyList<IClaudeDesktopProfileStore.TokenCandidate> tokenCandidates = profileStore
@@ -196,7 +197,8 @@ public sealed class ClaudeQuotaService {
                     "登入已失效，請用「新增帳號」重新登入此帳號。"
                 );
                 return await SaveResultAsync(
-            result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken);
+                    result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken
+                );
             }
 
             IClaudeDesktopProfileStore.TokenCandidate? verifiedToken = null;
@@ -262,7 +264,8 @@ public sealed class ClaudeQuotaService {
                         : null
                 };
                 return await SaveResultAsync(
-            result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken);
+                    result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken
+                );
             }
 
             IClaudeOAuthClient.UsageResult usageResult;
@@ -279,7 +282,8 @@ public sealed class ClaudeQuotaService {
                     "目前無法查詢額度，顯示的是上次成功的結果。"
                 );
                 return await SaveResultAsync(
-            result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken);
+                    result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken
+                );
             }
 
             result = usageResult.Outcome switch {
@@ -325,7 +329,8 @@ public sealed class ClaudeQuotaService {
         }
 
         return await SaveResultAsync(
-            result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken);
+            result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken
+        );
     }
 
     private ClaudeQuotaSnapshot.View CreateParsedView(

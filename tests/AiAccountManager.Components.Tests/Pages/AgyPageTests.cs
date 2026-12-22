@@ -106,6 +106,31 @@ public sealed class AgyPageTests : ComponentTestBase {
     }
 
     [Test]
+    public async Task Render_BelowFullWithEpochResetTime_ShowsUnknownResetTime() {
+        usageClient.Result = new AgyUsageResult(
+            AgyUsageOutcome.Success,
+            """
+            {"status":"SUCCESS","command":{"data":{"groups":[
+              {"name":"Gemini Models","buckets":[
+                {"window":"weekly","remaining_fraction":0.42,"reset_time":"1970-01-01T00:00:00Z"},
+                {"window":"5h","remaining_fraction":0.9,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}
+            """
+        );
+
+        IRenderedComponent<AgyPage> cut = await RenderPageAsync();
+
+        cut.WaitForAssertion(() => Assert.That(cut.FindAll(".quota-bar"), Has.Count.EqualTo(2)));
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(
+                cut.FindAll(".quota-bar").Select(bar => bar.TextContent),
+                Has.All.Contains("重設：未知")
+            );
+            Assert.That(cut.Markup, Does.Not.Contain("額度充足"));
+            Assert.That(cut.Markup, Does.Not.Contain("1970"));
+        }
+    }
+
+    [Test]
     public async Task Render_RecentFreshData_DoesNotQueryOnEntry() {
         repository.Seed(CreateView(AgyQuotaSnapshot.RefreshStatus.Fresh, null));
 

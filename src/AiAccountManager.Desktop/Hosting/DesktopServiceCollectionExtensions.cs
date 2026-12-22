@@ -73,6 +73,11 @@ public static class DesktopServiceCollectionExtensions {
         services.AddQuotaSchedulerHostedServices();
 
         services.AddWindowsAdapters();
+        if (isUserDataDirectoryRedirected) {
+            // 測試隔離只在這裡切換，其他類別不判斷是否為測試。
+            services.ReplaceExternalAdaptersWithIsolated();
+        }
+
         services.AddSingleton<SettingsService.IStartupRegistration>(provider => new DesktopStartupRegistration(
             DesktopAppOptionsFactory.GetStartupValueName(isUserDataDirectoryRedirected),
             provider.GetService<ILogger<StartupRegistration>>()

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
 using CloudyWing.AiAccountManager.Application.Accounts;
@@ -668,6 +669,12 @@ public sealed class DashboardComponentRenderTests {
             Assert.That(card, Does.Contain("Claude and GPT models"));
             Assert.That(card, Does.Contain("86%"));
             Assert.That(Regex.Count(card, "額度充足"), Is.EqualTo(3));
+            Assert.That(
+                card,
+                Does.Contain("重設時間：" + new DateTimeOffset(2026, 12, 8, 14, 39, 8, TimeSpan.Zero)
+                    .ToLocalTime()
+                    .ToString("yyyy/MM/dd HH:mm", CultureInfo.CurrentCulture))
+            );
             Assert.That(card, Does.Contain("href=\"/agy\""));
             Assert.That(card, Does.Contain("前往 Antigravity 頁面"));
             Assert.That(card, Does.Contain("診斷明細"));

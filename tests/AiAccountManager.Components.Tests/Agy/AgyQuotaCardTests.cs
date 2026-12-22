@@ -26,6 +26,23 @@ public sealed class AgyQuotaCardTests : ComponentTestBase {
     }
 
     [Test]
+    public void Render_DocumentedSample_ShowsFiveHourAndWeeklyWindowInEachGroup() {
+        IRenderedComponent<AgyQuotaCard> cut = RenderCard(CreateSampleSnapshot());
+
+        IReadOnlyList<IElement> groups = cut.FindAll(".agy-quota-group");
+        Assert.That(groups, Has.Count.EqualTo(2));
+        using (Assert.EnterMultipleScope()) {
+            foreach (IElement group in groups) {
+                Assert.That(
+                    group.QuerySelectorAll(".quota-bar").Select(bar => bar.GetAttribute("aria-label")!.Split('，')[0]),
+                    Is.EqualTo(new[] { "5 小時", "每週" }),
+                    group.GetAttribute("aria-label")
+                );
+            }
+        }
+    }
+
+    [Test]
     public void Render_DocumentedSample_ShowsResetOnlyForNonFullWindow() {
         IRenderedComponent<AgyQuotaCard> cut = RenderCard(CreateSampleSnapshot());
 
