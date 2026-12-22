@@ -2,6 +2,7 @@ using CloudyWing.AiAccountManager.Application.Agy;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Application.Notifications;
+using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Application.Updates;
 using CloudyWing.AiAccountManager.Desktop.Components.Dashboard;
@@ -15,6 +16,7 @@ using CloudyWing.DesktopKit.MudBlazor;
 using CloudyWing.DesktopKit.Updates;
 using CloudyWing.DesktopKit.Wpf;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MudBlazor.Services;
@@ -45,6 +47,8 @@ public static class DesktopServiceCollectionExtensions {
         services.AddDesktopKitBusyCoordinator();
         services.AddDesktopKitWpfSystemServices();
         services.AddSingleton<ClaudeOperationGate>();
+        // 進入點會先註冊已訂閱工作階段事件的執行個體，這裡只補上沒有進入點時的預設值。
+        services.TryAddSingleton<ISessionEndingState>(new SessionEndingState());
         services.AddSingleton<UpdateFeedApplyCoordinator>();
         services.AddSingleton<SettingsService>();
         services.AddSingleton<CodexProfileService>();

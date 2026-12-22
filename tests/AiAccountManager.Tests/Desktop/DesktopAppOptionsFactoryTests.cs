@@ -86,7 +86,7 @@ public sealed class DesktopAppOptionsFactoryTests {
 
         using (Assert.EnterMultipleScope()) {
             Assert.That(options.NoticeTitle, Is.EqualTo("套件已設定的標題"));
-            Assert.That(options.SessionEndingShutdownTimeout, Is.Null);
+            Assert.That(options.SessionEndingShutdownTimeout, Is.EqualTo(TimeSpan.FromSeconds(4)));
             Assert.That(options.BehaviorProvider!(), Is.EqualTo(CloseBehavior.Exit));
             Assert.That(options.CancelActiveOperationsOnClose, Is.True);
             Assert.That(options.ShutdownTimeout, Is.EqualTo(TimeSpan.FromSeconds(30)));

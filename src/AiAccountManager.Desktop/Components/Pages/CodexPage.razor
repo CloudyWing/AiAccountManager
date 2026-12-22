@@ -569,7 +569,12 @@
         operationError = null;
         try {
             await Profiles.RemoveAsync(accountId, CancellationToken.None);
-            await DesktopSwitch.ForgetAsync(accountId, CancellationToken.None);
+            try {
+                await DesktopSwitch.ForgetAsync(accountId, CancellationToken.None);
+            } catch (OperationCanceledException) {
+                // 帳號已移除；殘留的 Desktop 快照由下方重新讀取狀態時清除。
+            }
+
             await ReloadDesktopStateAsync();
             confirmRemoveAccountId = null;
             quotaViews.Remove(accountId);
@@ -578,6 +583,10 @@
             Snackbar.Add("Codex 額度帳號已移除。", Severity.Success);
         } catch (CodexProfileOperationException exception) {
             operationError = exception.Message;
+            await ReloadCatalogAsync();
+        } catch (OperationCanceledException) {
+            operationError = "已取消移除帳號。請重新整理後確認帳號狀態。";
+            confirmRemoveAccountId = null;
             await ReloadCatalogAsync();
         } finally {
             isSubmitting = false;
@@ -723,6 +732,13 @@
             } else {
                 operationError = result.Message;
             }
+        } catch (OperationCanceledException) {
+            // 取消只會發生在寫入登入資料之前。
+            operationError = action switch {
+                DesktopAction.Capture => "已取消保存 Codex Desktop 登入。",
+                DesktopAction.Recover => "已取消還原 Codex Desktop 登入，尚未還原。",
+                _ => "已取消切換，Codex Desktop 登入沒有變更。"
+            };
         } catch (Exception) {
             operationError = action switch {
                 DesktopAction.Capture => "無法保存 Codex Desktop 登入，請重新讀取後再試。",

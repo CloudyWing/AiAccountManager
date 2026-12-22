@@ -126,6 +126,10 @@ internal static class ClaudeTestData {
     }
 }
 
+internal sealed class ClaudeTestSessionEndingState : ISessionEndingState {
+    public bool IsSessionEnding { get; set; }
+}
+
 internal sealed class ClaudeTestClock : IClock {
     public DateTimeOffset UtcNow { get; set; } = ClaudeTestData.Now;
 
@@ -177,6 +181,8 @@ internal sealed class ClaudeTestAccountRepository : IClaudeAccountRepository {
     public bool ThrowOnCommittedTransactionSave { get; set; }
 
     public bool ThrowOnRolledBackTransactionSave { get; set; }
+
+    public Action<ClaudeSwitchTransaction>? AfterSaveTransaction { get; set; }
 
     public Func<CancellationToken, Task>? BeforeSaveProfileAsync { get; set; }
 
@@ -315,6 +321,7 @@ internal sealed class ClaudeTestAccountRepository : IClaudeAccountRepository {
 
         SaveTransactionCallCount++;
         Transaction = transaction;
+        AfterSaveTransaction?.Invoke(transaction);
         return Task.CompletedTask;
     }
 

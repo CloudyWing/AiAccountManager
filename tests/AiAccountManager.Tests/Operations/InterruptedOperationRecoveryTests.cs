@@ -48,7 +48,8 @@ public sealed class InterruptedOperationRecoveryTests {
             new ClaudeTestFingerprinter(),
             null,
             ClaudeTestData.CreateOperationGate(),
-            new ClaudeTestClock()
+            new ClaudeTestClock(),
+            new ClaudeTestSessionEndingState()
         );
 
         ClaudeDesktopSwitchService.SwitchPreview preview = await service
@@ -75,7 +76,9 @@ public sealed class InterruptedOperationRecoveryTests {
             new UnusedAuthStore(),
             new UnusedProcessController(),
             new ClaudeTestFingerprinter(),
-            new ClaudeTestClock()
+            new ClaudeTestClock(),
+            new ClaudeTestSessionEndingState(),
+            new BusyCoordinator()
         );
 
         CodexDesktopSwitchService.SwitchState state = await service.GetStateAsync(CancellationToken.None);

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Windows;
 using CloudyWing.AiAccountManager.Application.Notifications;
+using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Desktop.Updates;
 using CloudyWing.DesktopKit.Core;
@@ -25,9 +26,10 @@ public static class DesktopAppOptionsFactory {
     /// <summary>
     /// 建立桌面程式的選項。
     /// </summary>
+    /// <param name="sessionEndingState">已訂閱工作階段結束事件的狀態。</param>
     /// <returns>尚未掛接到 <see cref="System.Windows.Application"/> 的選項。</returns>
-    public static DesktopAppOptions Create() {
-        return Create(Environment.GetEnvironmentVariable);
+    public static DesktopAppOptions Create(SessionEndingState sessionEndingState) {
+        return Create(Environment.GetEnvironmentVariable, sessionEndingState);
     }
 
     /// <summary>
@@ -36,7 +38,15 @@ public static class DesktopAppOptionsFactory {
     /// <param name="getEnvironmentVariable">依名稱取得環境變數值。</param>
     /// <returns>尚未掛接到 <see cref="System.Windows.Application"/> 的選項。</returns>
     public static DesktopAppOptions Create(Func<string, string?> getEnvironmentVariable) {
+        return Create(getEnvironmentVariable, new SessionEndingState());
+    }
+
+    private static DesktopAppOptions Create(
+        Func<string, string?> getEnvironmentVariable,
+        SessionEndingState sessionEndingState
+    ) {
         ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
+        ArgumentNullException.ThrowIfNull(sessionEndingState);
         DesktopAppOptions options = new() {
             AppId = AppId,
             DisplayName = AppIdentity.DisplayName,
@@ -75,8 +85,10 @@ public static class DesktopAppOptionsFactory {
         options.WebView2Runtime.Configure = (runtime, _) => ConfigureWebView2Runtime(runtime);
         options.WindowPlacement.Configure = (placement, _) => placement.FileName = "window.json";
 
-        options.ConfigureHost = (builder, app) =>
+        options.ConfigureHost = (builder, app) => {
+            builder.Services.AddSingleton<ISessionEndingState>(sessionEndingState);
             builder.Services.AddAiAccountManagerDesktop(app.IsUserDataDirectoryRedirected);
+        };
         options.OnMainWindowCreated = (app, _) => {
             OnMainWindowCreated(app);
             return Task.CompletedTask;
@@ -135,6 +147,8 @@ public static class DesktopAppOptionsFactory {
             : CloseBehavior.Exit;
         options.CancelActiveOperationsOnClose = true;
         options.ShutdownTimeout = TimeSpan.FromSeconds(30);
+        // Windows 在程式未回應約 5 秒後顯示封鎖畫面，時限須早於此。
+        options.SessionEndingShutdownTimeout = TimeSpan.FromSeconds(4);
         options.ShutdownTimedOutMessage = "背景工作尚未安全完成。資料仍保留，請稍後再試一次關閉。";
     }
 

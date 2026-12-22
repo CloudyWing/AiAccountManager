@@ -11,6 +11,9 @@ public partial class App : System.Windows.Application {
     /// 組裝選項並掛接套件流程。
     /// </summary>
     public App() {
-        DesktopApp.Attach(this, DesktopAppOptionsFactory.Create());
+        SessionEndingState sessionEndingState = new();
+        // 必須早於套件掛接：套件在主視窗建立後才訂閱同一事件，並在處理時取消進行中的作業。
+        SessionEnding += sessionEndingState.OnSessionEnding;
+        DesktopApp.Attach(this, DesktopAppOptionsFactory.Create(sessionEndingState));
     }
 }

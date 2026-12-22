@@ -17,7 +17,8 @@ namespace CloudyWing.AiAccountManager.Tests.Codex;
 
 [TestFixture]
 public sealed class CodexProfileServiceTests {
-    internal static CodexProfileService CreateRenderingService() => new Fixture().Service;
+    internal static CodexProfileService CreateRenderingService(IBusyCoordinator? coordinator = null)
+        => new Fixture(coordinator).Service;
 
     [Test]
     public async Task MoveAsync_AccountIdMovesRequestedProfileAndPreservesProfileData() {

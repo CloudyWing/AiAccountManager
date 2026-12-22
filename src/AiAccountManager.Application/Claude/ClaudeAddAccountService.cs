@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using CloudyWing.AiAccountManager.Application.Accounts;
+using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Security;
 
@@ -31,6 +32,7 @@ public sealed class ClaudeAddAccountService {
     private readonly ClaudeAccountService accounts;
     private readonly ClaudeOperationGate operationGate;
     private readonly IClock clock;
+    private readonly ISessionEndingState sessionEndingState;
 
     /// <summary>
     /// 建立 Claude 新增帳號流程服務。
@@ -44,6 +46,7 @@ public sealed class ClaudeAddAccountService {
     /// <param name="accounts">提供保存核心與頁面狀態的 Claude 帳號服務。</param>
     /// <param name="operationGate">Claude 作業閘門。</param>
     /// <param name="clock">目前 UTC 時間來源。</param>
+    /// <param name="sessionEndingState">Windows 工作階段結束狀態。</param>
     public ClaudeAddAccountService(
         IClaudeAccountRepository accountRepository,
         IClaudeDesktopInstallationLocator installationLocator,
@@ -53,7 +56,8 @@ public sealed class ClaudeAddAccountService {
         IIdentityFingerprinter identityFingerprinter,
         ClaudeAccountService accounts,
         ClaudeOperationGate operationGate,
-        IClock clock
+        IClock clock,
+        ISessionEndingState sessionEndingState
     ) {
         this.accountRepository = accountRepository;
         this.installationLocator = installationLocator;
@@ -63,6 +67,7 @@ public sealed class ClaudeAddAccountService {
         this.accounts = accounts;
         this.operationGate = operationGate;
         this.clock = clock;
+        this.sessionEndingState = sessionEndingState;
     }
 
     /// <summary>
@@ -75,8 +80,9 @@ public sealed class ClaudeAddAccountService {
     /// </summary>
     /// <param name="alias">新帳號的別名；空白表示不設定。</param>
     /// <param name="reloginConfirmed">使用者已確認清除尚未保存或已失效的登入資料時為 <see langword="true" />。</param>
-    /// <param name="cancellationToken">取消清除前作業的權杖。</param>
+    /// <param name="cancellationToken">取消作業的權杖。</param>
     /// <returns>開始結果、可顯示的訊息與需要確認時的原帳號名稱。</returns>
+    /// <exception cref="OperationCanceledException">作業被取消。登入資料已清除時，流程先保存為等待登入才擲出，之後仍可完成或取消。</exception>
     public async Task<StartResult> StartAsync(
         string? alias,
         bool reloginConfirmed,
@@ -256,18 +262,23 @@ public sealed class ClaudeAddAccountService {
         }
 
         // 清除交易在流程結束前不提交，備份留作取消時的還原材料。
+        // 登入資料已清除，之後的階段寫入不受取消影響，使用者下次仍可完成或取消。
         string message = "";
+        const string launchFailedMessage = "Claude Desktop 沒有自動開啟，請自行開啟 Claude Desktop 並登入要加入的帳號。";
         try {
-            session = await SaveStageAsync(session, ClaudeAddAccountSession.Stage.LaunchStarted, null, token);
-            await processController.LaunchAsync(installation, token);
-        } catch (OperationCanceledException) when (token.IsCancellationRequested) {
-            throw;
+            session = await SaveStageAsync(session, ClaudeAddAccountSession.Stage.LaunchStarted, null, CancellationToken.None);
+            if (sessionEndingState.IsSessionEnding) {
+                message = launchFailedMessage;
+            } else {
+                await processController.LaunchAsync(installation, token);
+            }
         } catch (Exception) {
-            message = "Claude Desktop 沒有自動開啟，請自行開啟 Claude Desktop 並登入要加入的帳號。";
+            message = launchFailedMessage;
         }
 
         // 啟動或寫入 LaunchStarted 失敗時仍進入等待登入，使用者可自行開啟 Desktop 後完成或取消。
-        await SaveStageAsync(session, ClaudeAddAccountSession.Stage.AwaitingSignIn, null, token);
+        await SaveStageAsync(session, ClaudeAddAccountSession.Stage.AwaitingSignIn, null, CancellationToken.None);
+        token.ThrowIfCancellationRequested();
         return new(StartOutcome.Started, message, null);
     }
 
@@ -1081,6 +1092,11 @@ public sealed class ClaudeAddAccountService {
     }
 
     private async Task<bool> TryLaunchAsync(IClaudeDesktopInstallationLocator.Installation installation) {
+        // 登出或關機時不重新啟動 Claude Desktop，由呼叫端走啟動失敗的收尾。
+        if (sessionEndingState.IsSessionEnding) {
+            return false;
+        }
+
         try {
             await processController.LaunchAsync(installation, CancellationToken.None);
             return true;

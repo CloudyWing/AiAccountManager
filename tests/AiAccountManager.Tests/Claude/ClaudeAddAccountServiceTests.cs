@@ -143,6 +143,144 @@ public sealed class ClaudeAddAccountServiceTests {
     }
 
     [Test]
+    public async Task StartAsync_SessionEnding_DoesNotLaunchAndCanBeCancelledLaterAsync() {
+        Fixture fixture = CreateUnsavedIdentityFixture();
+        fixture.SessionEnding.IsSessionEnding = true;
+
+        ClaudeAddAccountService.StartResult started = await fixture.Service.StartAsync(null, true, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(started.Outcome, Is.EqualTo(ClaudeAddAccountService.StartOutcome.Started));
+            Assert.That(fixture.Repository.AddAccountSession!.CurrentStage, Is.EqualTo(ClaudeAddAccountSession.Stage.AwaitingSignIn));
+            Assert.That(fixture.Process.LaunchCallCount, Is.Zero);
+        }
+
+        fixture.SessionEnding.IsSessionEnding = false;
+        await fixture.Service.CancelAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(fixture.Repository.AddAccountSession!.CurrentStage, Is.EqualTo(ClaudeAddAccountSession.Stage.Cancelled));
+            Assert.That(fixture.Store.CurrentSnapshot!.LastKnownAccountUuid, Is.EqualTo("account-x"));
+            Assert.That(fixture.Process.LaunchCallCount, Is.EqualTo(1));
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task StartAsync_CancelledAfterCleared_CanBeCompletedLaterAsync(bool launchObservesCancellation) {
+        Fixture fixture = CreateUnsavedIdentityFixture();
+        using CancellationTokenSource cancellation = new();
+        fixture.Process.OnLaunch = () => {
+            cancellation.Cancel();
+            if (launchObservesCancellation) {
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
+        };
+
+        await Assert.CatchAsync<OperationCanceledException>(
+            async () => await fixture.Service.StartAsync("工作", true, cancellation.Token)
+        );
+
+        Assert.That(fixture.Repository.AddAccountSession!.CurrentStage, Is.EqualTo(ClaudeAddAccountSession.Stage.AwaitingSignIn));
+
+        fixture.Process.OnLaunch = null;
+        SignIn(fixture, "account-b", "org-b", "token-b");
+        await fixture.Service.CompleteAsync(CancellationToken.None);
+
+        Assert.That(fixture.Repository.AddAccountSession!.CurrentStage, Is.EqualTo(ClaudeAddAccountSession.Stage.Completed));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task StartAsync_CancelledAfterCleared_CanBeCancelledLaterAsync(bool launchObservesCancellation) {
+        Fixture fixture = CreateUnsavedIdentityFixture();
+        ClaudeAccountProfile.DesktopSnapshot original = fixture.Store.CurrentSnapshot!;
+        using CancellationTokenSource cancellation = new();
+        fixture.Process.OnLaunch = () => {
+            cancellation.Cancel();
+            if (launchObservesCancellation) {
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
+        };
+
+        await Assert.CatchAsync<OperationCanceledException>(
+            async () => await fixture.Service.StartAsync("工作", true, cancellation.Token)
+        );
+
+        fixture.Process.OnLaunch = null;
+        ClaudeAddAccountService.CancelResult result = await fixture.Service.CancelAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeAddAccountService.CancelOutcome.RestoredPrevious));
+            Assert.That(fixture.Store.CurrentSnapshot, Is.SameAs(original));
+            Assert.That(fixture.Repository.AddAccountSession!.CurrentStage, Is.EqualTo(ClaudeAddAccountSession.Stage.Cancelled));
+        }
+    }
+
+    [Test]
+    public async Task StartAsync_SessionEndingAndClearApplyFails_RestoresWithoutLaunchAsync() {
+        Fixture fixture = CreateUnsavedIdentityFixture();
+        ClaudeAccountProfile.DesktopSnapshot original = fixture.Store.CurrentSnapshot!;
+        fixture.Store.ThrowOnApplyRestore = true;
+        fixture.SessionEnding.IsSessionEnding = true;
+
+        ClaudeAddAccountService.StartResult result = await fixture.Service.StartAsync(null, true, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeAddAccountService.StartOutcome.Failed));
+            Assert.That(fixture.Store.CurrentSnapshot, Is.SameAs(original));
+            Assert.That(fixture.Repository.AddAccountSession!.CurrentStage, Is.EqualTo(ClaudeAddAccountSession.Stage.Cancelled));
+            Assert.That(fixture.Process.LaunchCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task CompleteAsync_SessionEnding_SavesWithoutLaunchAsync() {
+        Fixture fixture = await StartUnsavedAsync("工作");
+        SignIn(fixture, "account-b", "org-b", "token-b");
+        int launchesBefore = fixture.Process.LaunchCallCount;
+        fixture.SessionEnding.IsSessionEnding = true;
+
+        ClaudeAddAccountService.CompleteResult result = await fixture.Service.CompleteAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeAddAccountService.CompleteOutcome.SavedLaunchFailed));
+            Assert.That(fixture.Repository.AddAccountSession!.CurrentStage, Is.EqualTo(ClaudeAddAccountSession.Stage.Completed));
+            Assert.That(fixture.Process.LaunchCallCount, Is.EqualTo(launchesBefore));
+        }
+    }
+
+    [Test]
+    public async Task CancelAsync_SessionEnding_RestoresWithoutLaunchAsync() {
+        Fixture fixture = await StartUnsavedAsync(null);
+        int launchesBefore = fixture.Process.LaunchCallCount;
+        fixture.SessionEnding.IsSessionEnding = true;
+
+        ClaudeAddAccountService.CancelResult result = await fixture.Service.CancelAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeAddAccountService.CancelOutcome.RestoredUnverified));
+            Assert.That(fixture.Repository.AddAccountSession!.CurrentStage, Is.EqualTo(ClaudeAddAccountSession.Stage.Cancelled));
+            Assert.That(fixture.Store.CurrentSnapshot!.LastKnownAccountUuid, Is.EqualTo("account-x"));
+            Assert.That(fixture.Process.LaunchCallCount, Is.EqualTo(launchesBefore));
+        }
+    }
+
+    [Test]
+    public async Task SaveCurrentAsync_SessionEnding_SavesWithoutLaunchAsync() {
+        Fixture fixture = CreateSavedIdentityFixture();
+        fixture.SessionEnding.IsSessionEnding = true;
+
+        ClaudeAddAccountService.SaveCurrentResult result = await fixture.Service.SaveCurrentAsync(null, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeAddAccountService.SaveCurrentOutcome.SavedLaunchFailed));
+            Assert.That(fixture.Repository.Profiles.Single().ProfileRevision, Is.EqualTo(2));
+            Assert.That(fixture.Process.LaunchCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
     public async Task CompleteAsync_NewIdentity_SavesVerifiedProfileCommitsAndRelaunchesAsync() {
         Fixture fixture = await StartUnsavedAsync("工作");
         SignIn(fixture, "account-b", "org-b", "token-b");
@@ -1297,6 +1435,7 @@ public sealed class ClaudeAddAccountServiceTests {
         ClaudeTestFingerprinter fingerprinter = new();
         ClaudeOperationGate gate = ClaudeTestData.CreateOperationGate();
         ClaudeAccountService accounts = new(repository, locator, process, store, oauth, fingerprinter, gate, clock);
+        ClaudeTestSessionEndingState sessionEnding = new();
         ClaudeAddAccountService service = new(
             repository,
             locator,
@@ -1306,9 +1445,10 @@ public sealed class ClaudeAddAccountServiceTests {
             fingerprinter,
             accounts,
             gate,
-            clock
+            clock,
+            sessionEnding
         );
-        return new(service, repository, locator, store, oauth, process, profileId, accounts, clock);
+        return new(service, repository, locator, store, oauth, process, profileId, accounts, clock, sessionEnding);
     }
 
     private static ClaudeSwitchTransaction CreatePendingTransaction() {
@@ -1335,6 +1475,7 @@ public sealed class ClaudeAddAccountServiceTests {
         ClaudeTestProcessController Process,
         Guid ProfileId,
         ClaudeAccountService Accounts,
-        ClaudeTestClock Clock
+        ClaudeTestClock Clock,
+        ClaudeTestSessionEndingState SessionEnding
     );
 }

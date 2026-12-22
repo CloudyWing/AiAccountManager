@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CloudyWing.AiAccountManager.Application.Accounts;
+using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Security;
 
@@ -26,6 +27,7 @@ public sealed class ClaudeDesktopSwitchService {
     private readonly ClaudeSessionHistorySyncService? historyService;
     private readonly ClaudeOperationGate operationGate;
     private readonly IClock clock;
+    private readonly ISessionEndingState sessionEndingState;
 
     /// <summary>
     /// 建立 Claude Desktop 切換服務。
@@ -39,6 +41,7 @@ public sealed class ClaudeDesktopSwitchService {
     /// <param name="historyService">Code Session history sync service。生產環境提供此服務，null 僅表示 auth-only 階段。</param>
     /// <param name="operationGate">Claude 作業閘門。</param>
     /// <param name="clock">目前 UTC 時間來源。</param>
+    /// <param name="sessionEndingState">Windows 工作階段結束狀態。</param>
     public ClaudeDesktopSwitchService(
         IClaudeAccountRepository accountRepository,
         IClaudeDesktopInstallationLocator installationLocator,
@@ -48,7 +51,8 @@ public sealed class ClaudeDesktopSwitchService {
         IIdentityFingerprinter identityFingerprinter,
         ClaudeSessionHistorySyncService? historyService,
         ClaudeOperationGate operationGate,
-        IClock clock
+        IClock clock,
+        ISessionEndingState sessionEndingState
     ) {
         this.accountRepository = accountRepository;
         this.installationLocator = installationLocator;
@@ -59,6 +63,7 @@ public sealed class ClaudeDesktopSwitchService {
         this.historyService = historyService;
         this.operationGate = operationGate;
         this.clock = clock;
+        this.sessionEndingState = sessionEndingState;
     }
 
     /// <summary>
@@ -352,6 +357,11 @@ public sealed class ClaudeDesktopSwitchService {
                 null,
                 operationCancellationToken
             );
+            // 工作階段結束的旗標早於作業取消成立，只靠權杖仍可能在登出時啟動 Claude Desktop。
+            if (sessionEndingState.IsSessionEnding) {
+                throw new SwitchOperationException("operation_cancelled");
+            }
+
             await processController.LaunchAsync(locateResult.Installation, operationCancellationToken);
             transaction = await SaveStageAsync(
                 transaction,
@@ -1208,7 +1218,11 @@ public sealed class ClaudeDesktopSwitchService {
                 }
             }
 
-            await processController.LaunchAsync(installation, CancellationToken.None);
+            // 登出或關機時不重新啟動 Claude Desktop；身分驗證仍照常執行。
+            if (!sessionEndingState.IsSessionEnding) {
+                await processController.LaunchAsync(installation, CancellationToken.None);
+            }
+
             ClaudeDesktopIdentityReader.Result restoredIdentity = await identityReader
                 .ReadAsync(installation, catalog.Profiles, CancellationToken.None);
             if (!MatchesProfile(restoredIdentity, sourceProfile)) {

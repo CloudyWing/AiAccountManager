@@ -16,7 +16,7 @@ Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。�
 ## 功能
 
 - Codex OAuth profile 使用各自固定的 CODEX_HOME 與 Windows keyring；帳號身分確認後才保存 profile。
-- 切換 Codex Desktop 帳號時，先正常關閉 Desktop，再替換認證快照並重新啟動；失敗時回復原帳號。
+- 切換 Codex Desktop 帳號時，先正常關閉 Desktop，再替換認證快照並重新啟動；失敗時回復原帳號。Windows 登出或關機時不重新啟動。
 - 新增與切換 Claude Desktop 帳號。辨識 MSIX 與直接安裝版，以 profile API 核對身分。
   - 新增帳號：按「新增帳號」後，工具會正常關閉執行中的 Claude Desktop、清除其登入資料並開啟 Desktop。Desktop 目前登入的帳號尚未保存或登入已失效時，會先請使用者確認再清除。在 Desktop 登入要加入的帳號後按「完成並保存」，保存後 Desktop 會再次開啟。中途按「取消」會還原清除前的登入狀態。
   - 保存目前帳號：Desktop 目前登入的帳號通過身分確認時，可按「保存目前帳號」直接保存。工具會關閉 Desktop 後保存，不清除登入資料，Desktop 原本開著時會再次開啟。
