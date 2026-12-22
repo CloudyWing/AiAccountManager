@@ -1,7 +1,10 @@
 using AngleSharp.Dom;
 using Bunit;
+using CloudyWing.AiAccountManager.Components.Tests.Shared;
+using CloudyWing.AiAccountManager.Tests.Updates;
 using CloudyWing.AiAccountManager.Desktop.Components.Layout;
 using CloudyWing.DesktopKit.MudBlazor;
+using CloudyWing.DesktopKit.Updates;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,6 +16,8 @@ namespace CloudyWing.AiAccountManager.Components.Tests.Layout;
 [TestFixture]
 [SetUICulture("zh-Hant")]
 public sealed class MainLayoutTests : ComponentTestBase {
+    private FakeUpdateEngine engine = null!;
+
     private static readonly (string? Href, string Text)[] ExpectedLinks = [
         ("/", "儀表板"),
         ("/claude", "Claude"),
@@ -81,8 +86,39 @@ public sealed class MainLayoutTests : ComponentTestBase {
         });
     }
 
+    [Test]
+    public async Task UpdateIndicator_AvailableThenReady_ShowsAndNavigatesToSettings() {
+        IRenderedComponent<MainLayout> cut = RenderLayout(Content("頁面內容"));
+        IUpdateService updates = Context.Services.GetRequiredService<IUpdateService>();
+        NavigationManager navigation = Context.Services.GetRequiredService<NavigationManager>();
+        int beforeCheck = cut.FindAll(".dk-update-indicator").Count;
+
+        await updates.CheckAsync();
+        await RenderWait.UntilAsync(() => cut.FindAll(".dk-update-indicator").Count == 1, "可下載時顯示提示");
+        UpdateState ready = await updates.DownloadAsync();
+        await RenderWait.UntilAsync(() => cut.FindAll(".dk-update-indicator").Count == 1, "可套用時顯示提示");
+        cut.Find(".dk-update-indicator").Click();
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(beforeCheck, Is.Zero);
+            Assert.That(ready.Phase, Is.EqualTo(UpdatePhase.Ready));
+            Assert.That(navigation.ToBaseRelativePath(navigation.Uri), Is.EqualTo("settings"));
+        }
+    }
+
+    [Test]
+    public async Task UpdateIndicator_UpToDate_IsHidden() {
+        IRenderedComponent<MainLayout> cut = RenderLayout(Content("頁面內容"));
+        engine.AvailableVersion = null;
+
+        await Context.Services.GetRequiredService<IUpdateService>().CheckAsync();
+
+        Assert.That(cut.FindAll(".dk-update-indicator"), Is.Empty);
+    }
+
     protected override void ConfigureContext(BunitContext context) {
         context.Services.AddDesktopKitMudBlazor();
+        engine = context.Services.AddTestUpdates();
     }
 
     private static RenderFragment Content(string text) => builder => builder.AddContent(0, text);

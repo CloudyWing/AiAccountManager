@@ -21,6 +21,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\AiAccountManager.Tests\Updates\ControlledSettingsRepository.cs" Link="Shared\ControlledSettingsRepository.cs" />
+    <Compile Include="..\AiAccountManager.Tests\Updates\FakeUpdateEngine.cs" Link="Shared\FakeUpdateEngine.cs" />
+    <Compile Include="..\AiAccountManager.Tests\Updates\ManualTimeProvider.cs" Link="Shared\ManualTimeProvider.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="CloudyWing.DesktopKit.Testing.Components" />
   </ItemGroup>
 

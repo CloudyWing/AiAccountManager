@@ -59,7 +59,9 @@ public sealed class RedactingFileLoggerProvider : ILoggerProvider {
                 inner = new FileLoggerProvider(new FileLoggerOptions {
                     FilePath = Path.Combine(root, "logs", "app.log"),
                     MaxFileBytes = maxFileBytes,
-                    RetainedFileCount = RetainedFileCount
+                    RetainedFileCount = RetainedFileCount,
+                    // 例外訊息可能含帳號資料，只寫型別、HResult 與堆疊。
+                    ExceptionFormatter = LogRedactor.Summarize
                 });
             } catch (Exception) {
                 // 記錄不得讓呼叫端失敗。略過這一筆且不建立任何目錄，下一筆再試。
@@ -101,21 +103,9 @@ public sealed class RedactingFileLoggerProvider : ILoggerProvider {
                 return;
             }
 
-            // 格式化函式可能把例外文字併入訊息，因此傳入 null，例外另以遮蔽後的摘要附上。
+            // 格式化函式可能把例外文字併入訊息，因此傳入 null，例外另交給 ExceptionFormatter。
             string message = LogRedactor.Redact(formatter(state, null) ?? "");
-            SanitizedException? sanitized = exception is null ? null : new(LogRedactor.Summarize(exception));
-            target.CreateLogger(categoryName).Log(logLevel, eventId, message, sanitized, static (text, _) => text);
+            target.CreateLogger(categoryName).Log(logLevel, eventId, message, exception, static (text, _) => text);
         }
-    }
-
-    // 套件的記錄器寫入例外的 ToString()，以此型別替換原例外，使寫入內容只有摘要。
-    private sealed class SanitizedException : Exception {
-        private readonly string summary;
-
-        public SanitizedException(string summary) {
-            this.summary = summary;
-        }
-
-        public override string ToString() => summary;
     }
 }

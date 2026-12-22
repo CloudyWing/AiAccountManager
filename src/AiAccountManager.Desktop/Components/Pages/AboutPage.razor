@@ -3,9 +3,7 @@
 @using CloudyWing.DesktopKit.Core
 @using Microsoft.Web.WebView2.Core
 @inject UserDataDirectory DataDirectory
-@inject IExternalLauncher Launcher
 @inject SettingsService SettingsState
-@inject ISnackbar Snackbar
 
 <PageTitle>關於</PageTitle>
 <MudStack Spacing="4" Class="page-stack">
@@ -14,16 +12,12 @@
                   Version="@version"
                   BuildItems="@buildItems"
                   LogDirectory="@logDirectory"
+                  DataDirectory="@DataDirectory.FullPath"
                   AdditionalDiagnosticItems="@additionalItems"
                   Notices="@notices" />
-    <div>
-        <MudButton Variant="Variant.Outlined" OnClick="OpenDataDirectoryAsync">開啟資料資料夾</MudButton>
-    </div>
 </MudStack>
 
 @code {
-    private const string OpenFailureMessage = "無法開啟資料資料夾，請再試一次。";
-
     private static readonly IReadOnlyList<DiagnosticItem> buildItems = [
         new() { Label = "專案網址", Value = "https://github.com/CloudyWing/AiAccountManager" }
     ];
@@ -50,17 +44,6 @@
             return CoreWebView2Environment.GetAvailableBrowserVersionString();
         } catch (Exception) {
             return "無法取得";
-        }
-    }
-
-    private async Task OpenDataDirectoryAsync() {
-        try {
-            ExternalLaunchStatus status = await Launcher.OpenFolderAsync(DataDirectory.EnsureCreated());
-            if (status != ExternalLaunchStatus.Started) {
-                Snackbar.Add(OpenFailureMessage, Severity.Error);
-            }
-        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-            Snackbar.Add(OpenFailureMessage, Severity.Error);
         }
     }
 }

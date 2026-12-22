@@ -3,7 +3,6 @@
 @inject SettingsService SettingsState
 @inject ILowQuotaTestNotificationService TestNotification
 @inject ISnackbar Snackbar
-@inject ThemeService Theme
 
 <PageTitle>設定</PageTitle>
 <MudStack Spacing="4" Class="page-stack">
@@ -81,7 +80,9 @@
                             Saving="@isSaving"
                             Disabled="@(SettingsState.Settings is null)"
                             ErrorText="@SettingsState.StartupError" />
-    <UpdateSettings />
+    <UpdateSettingsPanel ShowDownloadMode="false">
+        <UpdateFeedSettings />
+    </UpdateSettingsPanel>
 </MudStack>
 
 @code {
@@ -204,10 +205,6 @@
 
     private async Task RetrySettingsAsync() {
         await SettingsState.RetryLoadAsync(CancellationToken.None);
-        // 主題服務只在建立時讀取一次偏好，重新讀取成功後要自行同步。
-        if (SettingsState.SettingsError is null && SettingsState.Settings is { } loaded) {
-            await Theme.SetModeAsync(SettingsThemePreferenceStore.ToThemeMode(loaded.ThemeMode));
-        }
     }
 
     private void OnStateChanged(object? sender, EventArgs e) {

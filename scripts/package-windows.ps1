@@ -192,6 +192,37 @@ function Invoke-LoggedProcess {
     Write-Output ($result | ConvertTo-Json -Depth 8)
 }
 
+function Get-ChangelogSection {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [string]$Version
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return ''
+    }
+
+    $headingPattern = '^## v' + [regex]::Escape($Version) + '(?=\s|\(|$)'
+    $section = [System.Collections.Generic.List[string]]::new()
+    $inSection = $false
+    foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
+        if ($line -cmatch '^## ') {
+            if ($inSection) {
+                break
+            }
+            $inSection = $line -cmatch $headingPattern
+        }
+        if ($inSection) {
+            $section.Add($line)
+        }
+    }
+
+    return ($section -join "`n").Trim()
+}
+
 $archiveHash = (Get-FileHash -LiteralPath $AppServerZipPath -Algorithm SHA256).Hash.ToUpperInvariant()
 if (-not [string]::Equals($archiveHash, $appServerArchiveSha256, [System.StringComparison]::Ordinal)) {
     throw "Codex app-server archive SHA-256 does not match the pinned release."
@@ -283,6 +314,8 @@ $packArguments = @(
     '--packAuthors', '雲翼',
     '--framework', 'webview2',
     '--packVersion', $Version,
+    # 進入點組件不直接呼叫 Velopack（由 DesktopKit 代為執行），略過 vpk 的進入點檢查。
+    '--skipVeloAppCheck',
     '--runtime', 'win-x64',
     '--packDir', $publishDirectory,
     '--mainExe', 'CloudyWing.AiAccountManager.Desktop.exe',
@@ -290,6 +323,14 @@ $packArguments = @(
     '--outputDir', $setupDirectory,
     '--instReadme', (Join-Path $repositoryRoot 'packaging\THIRD-PARTY-NOTICES.md')
 )
+$releaseNotes = Get-ChangelogSection -Path (Join-Path $repositoryRoot 'CHANGELOG.md') -Version $Version
+if ([string]::IsNullOrEmpty($releaseNotes)) {
+    Write-Warning "CHANGELOG.md has no section for version $Version; packaging without release notes."
+} else {
+    $releaseNotesPath = Join-Path $stageRoot 'release-notes.md'
+    [System.IO.File]::WriteAllText($releaseNotesPath, $releaseNotes, [System.Text.UTF8Encoding]::new($false))
+    $packArguments += @('--releaseNotes', $releaseNotesPath)
+}
 if ($useLocalVpk) {
     Invoke-LoggedProcess -Name 'vpk-pack' -FileName 'dotnet' -Arguments (@('tool', 'run', 'vpk', '--') + $packArguments) -WorkingDirectory $repositoryRoot | Out-Host
 } else {

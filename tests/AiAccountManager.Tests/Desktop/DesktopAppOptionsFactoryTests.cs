@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using CloudyWing.AiAccountManager.Application.Settings;
+using CloudyWing.AiAccountManager.Desktop;
 using CloudyWing.AiAccountManager.Desktop.Hosting;
 using CloudyWing.AiAccountManager.Tests.Codex;
 using CloudyWing.DesktopKit.Core;
@@ -29,7 +30,7 @@ public sealed class DesktopAppOptionsFactoryTests {
 
     [Test]
     public void Create_SetsDataDirectoryAndUninstallValues() {
-        DesktopAppOptions options = DesktopAppOptionsFactory.Create();
+        DesktopAppOptions options = DesktopAppOptionsFactory.Create(_ => null);
         UserDataDirectoryOptions directory = new();
 
         options.ConfigureDataDirectory!(directory);
@@ -41,7 +42,21 @@ public sealed class DesktopAppOptionsFactoryTests {
             Assert.That(directory.RestrictToCurrentUser, Is.True);
             Assert.That(options.Velopack.StartupRegistrationValueName, Is.EqualTo("AiAccountManager"));
             Assert.That(options.ApplyUpdateOnExit, Is.False);
+            Assert.That(options.StartUpdateServiceOnStartup, Is.True);
+            Assert.That(options.DisplayName, Is.EqualTo(AppIdentity.DisplayName));
         }
+    }
+
+    [TestCase(null, false)]
+    [TestCase("", false)]
+    [TestCase("relative", false)]
+    [TestCase(@"C:\isolated-data", true)]
+    public void Create_DataDirectoryVariable_ReplacesVelopackStepOnlyWhenRedirected(string? value, bool isReplaced) {
+        DesktopAppOptions options = DesktopAppOptionsFactory.Create(
+            name => name == "DESKTOPKIT_USER_DATA_DIRECTORY" ? value : null
+        );
+
+        Assert.That(options.Velopack.Replacement is not null, Is.EqualTo(isReplaced));
     }
 
     [TestCase(true, CloseBehavior.MinimizeToTray)]
@@ -65,11 +80,13 @@ public sealed class DesktopAppOptionsFactoryTests {
             new FakeSettingsRepository(AppSettings.Defaults with { MinimizeToTray = true }),
             new FakeAccountCatalogRepository()
         );
-        WindowCloseOptions options = new();
+        WindowCloseOptions options = new() { NoticeTitle = "套件已設定的標題" };
 
         DesktopAppOptionsFactory.ConfigureClose(options, settings);
 
         using (Assert.EnterMultipleScope()) {
+            Assert.That(options.NoticeTitle, Is.EqualTo("套件已設定的標題"));
+            Assert.That(options.SessionEndingShutdownTimeout, Is.Null);
             Assert.That(options.BehaviorProvider!(), Is.EqualTo(CloseBehavior.Exit));
             Assert.That(options.CancelActiveOperationsOnClose, Is.True);
             Assert.That(options.ShutdownTimeout, Is.EqualTo(TimeSpan.FromSeconds(30)));

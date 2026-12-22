@@ -1,0 +1,113 @@
+@implements IDisposable
+@inject SettingsService SettingsState
+
+<div class="mt-4">
+    <MudButton Variant="Variant.Text"
+               Color="Color.Primary"
+               EndIcon="@ExpandIcon"
+               aria-expanded="@(expanded ? "true" : "false")"
+               aria-controls="@ContentId"
+               OnClick="ToggleExpanded">
+        自訂更新來源
+    </MudButton>
+    <div id="@ContentId">
+        <MudCollapse Expanded="@expanded">
+            @if (expanded) {
+                <MudStack Spacing="2" Class="pt-2">
+                    <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                        自訂更新來源網址（需為 HTTPS）。留空時使用預設來源。
+                    </MudText>
+                    <MudTextField T="string"
+                                  Label="更新來源網址（選填）"
+                                  Value="@feedUrl"
+                                  ValueChanged="OnFeedChanged"
+                                  Immediate="true"
+                                  Disabled="@isBusy"
+                                  Clearable="true" />
+                    <MudButton Color="Color.Primary"
+                               Variant="Variant.Filled"
+                               Disabled="@(isBusy || SettingsState.Settings is null)"
+                               OnClick="SaveFeedAsync">保存更新來源</MudButton>
+                    @if (!string.IsNullOrWhiteSpace(SettingsState.SettingsError)) {
+                        <MudText Color="Color.Error">@SettingsState.SettingsError</MudText>
+                    }
+
+                    @if (SettingsState.Settings is not null) {
+                        @if (string.IsNullOrWhiteSpace(SettingsState.Settings.UpdateFeedUrl)) {
+                            <MudText Typo="Typo.body2">目前使用預設來源。</MudText>
+                        } else {
+                            <MudText Typo="Typo.body2">目前來源（自訂）：@SettingsState.Settings.UpdateFeedUrl</MudText>
+                        }
+                    }
+                </MudStack>
+            }
+        </MudCollapse>
+    </div>
+</div>
+
+@code {
+    private const string ContentId = "update-feed-settings-content";
+
+    private bool expanded;
+    private string? feedUrl;
+    private bool isBusy;
+    private bool isEditing;
+
+    private string ExpandIcon => expanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore;
+
+    protected override void OnInitialized() {
+        SettingsState.StateChanged += OnSettingsChanged;
+        CopySavedFeed();
+    }
+
+    public void Dispose() {
+        SettingsState.StateChanged -= OnSettingsChanged;
+    }
+
+    private Task OnFeedChanged(string? value) {
+        feedUrl = value;
+        isEditing = true;
+        return Task.CompletedTask;
+    }
+
+    private async Task SaveFeedAsync() {
+        if (isBusy || SettingsState.Settings is null) {
+            return;
+        }
+
+        isBusy = true;
+        string? value = string.IsNullOrWhiteSpace(feedUrl) ? null : feedUrl.Trim();
+        try {
+            bool saved = await SettingsState.UpdateAsync(
+                current => current with { UpdateFeedUrl = value },
+                CancellationToken.None
+            );
+            if (!saved) {
+                return;
+            }
+
+            isEditing = false;
+            feedUrl = value;
+        } finally {
+            isBusy = false;
+        }
+    }
+
+    private void ToggleExpanded() {
+        expanded = !expanded;
+    }
+
+    private void OnSettingsChanged(object? sender, EventArgs e) {
+        _ = InvokeAsync(() => {
+            if (!isEditing) {
+                CopySavedFeed();
+            }
+
+            StateHasChanged();
+        });
+    }
+
+    private void CopySavedFeed() {
+        feedUrl = SettingsState.Settings?.UpdateFeedUrl;
+    }
+}

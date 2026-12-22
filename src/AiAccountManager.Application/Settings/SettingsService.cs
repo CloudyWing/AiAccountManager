@@ -320,10 +320,11 @@ public sealed class SettingsService {
         if (snapshot is null) {
             return false;
         }
+        settingsSnapshot = snapshot;
+        // 讀取端先讀版本號再讀設定。遞增是完整的記憶體屏障，放在指派之後，看到新版本號時必定看到新來源。
         if (feedChanged) {
             Interlocked.Increment(ref updateFeedVersion);
         }
-        settingsSnapshot = snapshot;
         publishedFeedUrl = snapshot.Settings.UpdateFeedUrl;
         hasPublishedFeed = true;
         SettingsError = null;

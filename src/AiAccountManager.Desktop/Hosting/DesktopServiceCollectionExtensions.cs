@@ -5,11 +5,14 @@ using CloudyWing.AiAccountManager.Application.Notifications;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Application.Updates;
 using CloudyWing.AiAccountManager.Desktop.Components.Dashboard;
+using CloudyWing.AiAccountManager.Desktop.Isolation;
 using CloudyWing.AiAccountManager.Desktop.Logging;
 using CloudyWing.AiAccountManager.Desktop.Startup;
+using CloudyWing.AiAccountManager.Desktop.Updates;
 using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.DesktopKit.Core;
 using CloudyWing.DesktopKit.MudBlazor;
+using CloudyWing.DesktopKit.Updates;
 using CloudyWing.DesktopKit.Wpf;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -22,6 +25,8 @@ namespace CloudyWing.AiAccountManager.Desktop.Hosting;
 /// 註冊桌面程式的服務。
 /// </summary>
 public static class DesktopServiceCollectionExtensions {
+    private const string UpdateRepositoryUrl = "https://github.com/CloudyWing/AiAccountManager";
+
     /// <summary>
     /// 註冊應用層服務、Windows 介面卡、桌面介面卡、背景服務與記錄提供者。
     /// </summary>
@@ -60,7 +65,15 @@ public static class DesktopServiceCollectionExtensions {
         services.AddSingleton<IDashboardOverviewReader>(provider => provider.GetRequiredService<DashboardOverviewReader>());
         services.AddSingleton<ClaudeSessionHistorySyncService>();
         services.AddSingleton<ClaudeDesktopSwitchService>();
-        services.AddSingleton<UpdateService>();
+        services.AddSingleton<SettingsUpdateFeedProvider>();
+        services.AddSingleton<IUpdateFeedProvider>(provider => provider.GetRequiredService<SettingsUpdateFeedProvider>());
+        services.AddSingleton<SettingsUpdatePreferenceStore>();
+        services.AddSingleton<IUpdatePreferenceStore>(
+            provider => provider.GetRequiredService<SettingsUpdatePreferenceStore>()
+        );
+        services.AddSingleton<IUpdateApplyGate, QuotaPausingUpdateApplyGate>();
+        services.AddSingleton<UpdateFeedChangeHandler>();
+        services.AddSingleton<SettingsRecoveryHandler>();
 
         services.AddSingleton<DesktopTrayService>();
         services.AddSingleton<ITrayService>(provider => provider.GetRequiredService<DesktopTrayService>());
@@ -76,7 +89,17 @@ public static class DesktopServiceCollectionExtensions {
         if (isUserDataDirectoryRedirected) {
             // 測試隔離只在這裡切換，其他類別不判斷是否為測試。
             services.ReplaceExternalAdaptersWithIsolated();
+            // 須在 AddDesktopKitUpdates 之前，套件只在沒有註冊時才加入 Velopack 引擎。
+            services.AddSingleton<IUpdateEngine, IsolatedUpdateEngine>();
         }
+
+        services.AddDesktopKitUpdates(UpdateRepositoryUrl, options => {
+            options.DefaultDownloadMode = UpdateDownloadMode.Manual;
+            options.IsPeriodicCheckEnabled = true;
+            options.PeriodicCheckInterval = TimeSpan.FromHours(24);
+            options.ApplyUpdateOnExit = false;
+            options.ApplyGateTimeout = TimeSpan.FromSeconds(30);
+        });
 
         services.AddSingleton<SettingsService.IStartupRegistration>(provider => new DesktopStartupRegistration(
             DesktopAppOptionsFactory.GetStartupValueName(isUserDataDirectoryRedirected),
@@ -84,7 +107,10 @@ public static class DesktopServiceCollectionExtensions {
         ));
         services.AddSingleton<IExternalBrowserLauncher, DesktopExternalBrowserLauncher>();
         services.AddMudServices();
-        services.AddSingleton<IThemePreferenceStore, SettingsThemePreferenceStore>();
+        services.AddSingleton<SettingsThemePreferenceStore>();
+        services.AddSingleton<IThemePreferenceStore>(
+            provider => provider.GetRequiredService<SettingsThemePreferenceStore>()
+        );
         services.AddDesktopKitMudBlazor();
 
         services.AddSingleton<ILoggerProvider>(provider => new RedactingFileLoggerProvider(

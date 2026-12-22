@@ -8,6 +8,7 @@ namespace CloudyWing.AiAccountManager.Desktop;
 /// </summary>
 public sealed class SettingsThemePreferenceStore : IThemePreferenceStore {
     private readonly SettingsService settings;
+    private int pendingSaves;
 
     /// <summary>
     /// 建立主題偏好儲存區。
@@ -17,6 +18,11 @@ public sealed class SettingsThemePreferenceStore : IThemePreferenceStore {
         ArgumentNullException.ThrowIfNull(settings);
         this.settings = settings;
     }
+
+    /// <summary>
+    /// 取得是否有尚未完成的主題偏好保存。
+    /// </summary>
+    public bool HasPendingSave => Volatile.Read(ref pendingSaves) > 0;
 
     /// <inheritdoc/>
     public ThemeMode Load() {
@@ -44,7 +50,14 @@ public sealed class SettingsThemePreferenceStore : IThemePreferenceStore {
             ThemeMode.Dark => AppThemeMode.Dark,
             _ => AppThemeMode.System
         };
-        bool saved = await settings.UpdateAsync(current => current with { ThemeMode = appMode }, cancellationToken);
+        Interlocked.Increment(ref pendingSaves);
+        bool saved;
+        try {
+            saved = await settings.UpdateAsync(current => current with { ThemeMode = appMode }, cancellationToken);
+        } finally {
+            Interlocked.Decrement(ref pendingSaves);
+        }
+
         if (!saved) {
             throw new InvalidOperationException("無法保存主題設定。");
         }

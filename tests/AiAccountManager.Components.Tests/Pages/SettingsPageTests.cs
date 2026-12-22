@@ -1,12 +1,16 @@
 using AngleSharp.Dom;
 using Bunit;
+using CloudyWing.AiAccountManager.Components.Tests.Shared;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Desktop;
 using CloudyWing.AiAccountManager.Desktop.Components.Pages;
 using CloudyWing.AiAccountManager.Desktop.Components.Settings;
+using CloudyWing.AiAccountManager.Desktop.Hosting;
+using CloudyWing.AiAccountManager.Desktop.Updates;
 using CloudyWing.DesktopKit.MudBlazor;
+using CloudyWing.DesktopKit.Updates.MudBlazor;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
 using NUnit.Framework;
@@ -153,8 +157,15 @@ public sealed class SettingsPageTests : ComponentTestBase {
     }
 
     protected override void ConfigureContext(BunitContext context) {
-        context.Services.AddSingleton<IThemePreferenceStore, SettingsThemePreferenceStore>();
+        context.Services.AddSingleton<SettingsThemePreferenceStore>();
+        context.Services.AddSingleton<IThemePreferenceStore>(
+            provider => provider.GetRequiredService<SettingsThemePreferenceStore>()
+        );
+        context.Services.AddSingleton<SettingsUpdatePreferenceStore>();
+        context.Services.AddSingleton<SettingsUpdateFeedProvider>();
+        context.Services.AddSingleton<SettingsRecoveryHandler>();
         context.Services.AddDesktopKitMudBlazor();
+        context.Services.AddTestUpdates();
     }
 
     private async Task<IRenderedComponent<SettingsPage>> RenderPageAsync(AppSettings initial, bool failFirstLoad = false) {
@@ -164,7 +175,9 @@ public sealed class SettingsPageTests : ComponentTestBase {
         await settings.InitializeAsync(CancellationToken.None);
         Context.Services.AddSingleton(settings);
         Context.Services.AddSingleton<ILowQuotaTestNotificationService>(new UnusedTestNotificationService());
-        Context.ComponentFactories.AddStub<UpdateSettings>();
+        Context.ComponentFactories.AddStub<UpdateSettingsPanel>();
+        // 實際啟動時由套件宿主在設定載入後建立。
+        Context.Services.GetRequiredService<SettingsRecoveryHandler>();
         popovers = Context.Render<MudPopoverProvider>();
         return Context.Render<SettingsPage>();
     }

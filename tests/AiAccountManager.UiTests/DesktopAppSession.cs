@@ -101,16 +101,15 @@ public static class DesktopAppSession {
     }
 
     /// <summary>
-    /// 觸發元素的預設動作；支援 Invoke pattern 時不移動滑鼠。
+    /// 以 Invoke pattern 觸發元素的預設動作。元素不支援時讓測試失敗，不以滑鼠點擊代替，避免點到使用者桌面上的其他視窗。
     /// </summary>
     /// <param name="element">要觸發的元素。</param>
     public static void Activate(AutomationElement element) {
-        if (element.Patterns.Invoke.TryGetPattern(out var invoke)) {
-            invoke.Invoke();
-            return;
+        if (!element.Patterns.Invoke.TryGetPattern(out var invoke)) {
+            throw new AssertionException($"元素「{element.Properties.Name.ValueOrDefault}」不支援 Invoke pattern。");
         }
 
-        element.Click();
+        invoke.Invoke();
     }
 
     private static void AssertIsolated(string dataDirectory) {

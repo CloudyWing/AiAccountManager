@@ -4,7 +4,6 @@ using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Security;
 using CloudyWing.AiAccountManager.Application.Settings;
-using CloudyWing.AiAccountManager.Application.Updates;
 using CloudyWing.AiAccountManager.Application.Notifications;
 using CloudyWing.AiAccountManager.Windows.Agy;
 using CloudyWing.AiAccountManager.Windows.Claude;
@@ -13,7 +12,6 @@ using CloudyWing.AiAccountManager.Windows.Isolation;
 using CloudyWing.AiAccountManager.Windows.Runtime;
 using CloudyWing.AiAccountManager.Windows.Security;
 using CloudyWing.AiAccountManager.Windows.Storage;
-using CloudyWing.AiAccountManager.Windows.Updates;
 using CloudyWing.AiAccountManager.Windows.Notifications;
 using CloudyWing.DesktopKit.Core;
 using CloudyWing.DesktopKit.Security;
@@ -59,7 +57,6 @@ public static class WindowsServiceCollectionExtensions {
         services.AddSingleton<ICodexDesktopAuthStore, WindowsCodexDesktopAuthStore>();
         services.AddSingleton<ICodexDesktopSnapshotRepository, WindowsCodexDesktopSnapshotRepository>();
         services.AddSingleton<ICodexDesktopProcessController, WindowsCodexDesktopProcessController>();
-        services.AddSingleton<IUpdateAdapter, VelopackUpdateAdapter>();
         services.AddSingleton<IIdentityFingerprinter>(provider => new WindowsIdentityFingerprinter(
             provider.GetRequiredService<UserDataDirectory>(),
             provider.GetRequiredService<DpapiSecretProtector>()

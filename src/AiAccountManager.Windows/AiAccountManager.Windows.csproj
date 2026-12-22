@@ -10,7 +10,6 @@
     <PackageReference Include="CloudyWing.DesktopKit.Security" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" />
-    <PackageReference Include="Velopack" />
   </ItemGroup>
 
   <ItemGroup>

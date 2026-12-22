@@ -26,8 +26,11 @@ Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。�
 - 額度偏低時發出系統匣通知，同一個額度視窗以分鐘精度去重，每輪只發一則。
 - 重複啟動時喚醒既有視窗，不建立第二份背景服務；既有程序無回應時提示使用者。
 - Windows 畫面引擎失效而使程式停止回應或結束時，自動重新啟動並依先前的視窗狀態顯示或隱藏；短時間內連續失效時不再重新啟動。
-- 設定保存於目前 Windows 使用者的本機資料目錄；主題可選跟隨系統、淺色或深色。
-- 使用者提供 HTTPS Velopack feed 後可檢查、下載與套用更新；更新套用會等待帳號操作結束。
+- 設定保存於目前 Windows 使用者的本機資料目錄；主題可在視窗頂端的主題選單或設定頁的「外觀」切換，可選跟隨系統、淺色或深色。
+- 記住視窗的位置與大小，下次啟動時沿用。
+- 可設定登入 Windows 時自動啟動，並選擇是否以最小化狀態常駐於系統匣（預設勾選）。
+- 「關於」頁列出版本、記錄與資料資料夾、診斷資訊與第三方授權聲明。
+- 啟動時與每 24 小時自動檢查更新，可在設定頁關閉。有新版時在視窗頂端提示，設定頁顯示版本說明；按下「下載」才開始下載，下載後按「套用並重新啟動」才套用，套用前等待進行中的帳號操作結束。更新來源可在設定頁的「自訂更新來源」改為其他 HTTPS 網址。
 
 ## 技術與需求
 
@@ -35,7 +38,8 @@ Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。�
 - WPF + Microsoft.NET.Sdk.Razor Blazor Hybrid、WebView2 Evergreen Runtime、MudBlazor。
 - Codex app-server rust-v0.162.1，封裝與執行前都核對官方 release binary hash。
 - Antigravity 額度需另行安裝並登入 agy CLI，agy 不隨產品封裝。
-- Velopack 1.2.161；NuGet 套件版本集中於 Directory.Packages.props。
+- CloudyWing.DesktopKit 0.2.0 提供視窗、儲存、更新與測試支援的共用基底。
+- Velopack 1.2.161（由 DesktopKit 帶入）；NuGet 套件版本集中於 Directory.Packages.props。
 - NUnit 5 測試專案；元件互動測試使用 bUnit，端對端 UI 測試使用 FlaUI（UIA3）。
 
 安裝器會處理 Microsoft Edge WebView2 Evergreen Runtime，程式啟動時仍會檢查 Runtime。產品使用目前 Windows 使用者的 DPAPI 保護本機 identity key；Codex OAuth token 由隔離 profile 的 Codex app-server/keyring 管理，不寫入產品 JSON 檔。
@@ -91,7 +95,7 @@ dotnet test .\tests\AiAccountManager.Components.Tests\AiAccountManager.Component
 - `AiAccountManager.Components.Tests`：以 bUnit 驗證 Razor 元件的點擊、輸入與 callback 行為。
 - `AiAccountManager.UiTests`：以 FlaUI 啟動實際的桌面程式，驗證主視窗、WebView2 內容與頁面導覽；測試分類為 `UI`。
 
-UI 測試需要互動式 Windows 桌面與 WebView2 Runtime，並會啟動與測試相同組態建置的 Desktop 執行檔。程式以 `--data-root` 指向暫存目錄，不讀寫 `%LOCALAPPDATA%\AiAccountManager\data`。但仍會讀取本機 Claude Desktop、Codex 的安裝與登入狀態，並執行 `agy usage` 查詢 Antigravity 額度。程式採單一執行個體，執行 UI 測試前請先結束正在執行的 AI 帳號管理工具，否則測試會略過。
+UI 測試需要互動式 Windows 桌面與 WebView2 Runtime，並會啟動與測試相同組態建置的 Desktop 執行檔。測試以 `DESKTOPKIT_USER_DATA_DIRECTORY` 環境變數把資料目錄導向暫存目錄，不讀寫 `%LOCALAPPDATA%\AiAccountManager\data`，可與已安裝版同時執行。資料目錄被導向時，Claude Desktop 與 agy 視為未安裝，Codex Desktop 視為未執行，也不連線更新來源。
 
 ```powershell
 dotnet test .\tests\AiAccountManager.UiTests\AiAccountManager.UiTests.csproj -c Release --no-build --no-restore
@@ -106,6 +110,8 @@ dotnet test .\tests\AiAccountManager.UiTests\AiAccountManager.UiTests.csproj -c 
 - 設定、catalog、quota 快照與 DPAPI-protected identity key：%LOCALAPPDATA%\AiAccountManager\data
 - Codex profile home：%LOCALAPPDATA%\AiAccountManager\data\codex-profiles\<guid>\CODEX_HOME
 - Codex Desktop 登入快照與切換交易紀錄（DPAPI 保護）：%LOCALAPPDATA%\AiAccountManager\data\codex-desktop
+- 視窗位置與大小：%LOCALAPPDATA%\AiAccountManager\data\window.json
+- 記錄檔：%LOCALAPPDATA%\AiAccountManager\data\logs 下的 app.log 與 webview-recovery.log
 - Velopack 安裝檔案：%LOCALAPPDATA%\ai-account-manager\current
 
 Codex Desktop 的 `%USERPROFILE%\.codex\auth.json` 只在使用者保存登入或執行帳號切換時讀寫。切換會先正常關閉 Codex Desktop，寫入目標帳號的登入快照並確認身分後再重新開啟；失敗時還原原本的登入。CODEX_HOME 路徑以 profile GUID 固定，刪除 profile 會先清除該隔離 home 的 keyring entry。

@@ -1,4 +1,5 @@
 using Bunit;
+using CloudyWing.AiAccountManager.Components.Tests.Shared;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Application.Settings;
@@ -7,6 +8,7 @@ using CloudyWing.AiAccountManager.Desktop.Components.Layout;
 using CloudyWing.AiAccountManager.Desktop.Components.Pages;
 using CloudyWing.AiAccountManager.Desktop.Components.Settings;
 using CloudyWing.DesktopKit.MudBlazor;
+using CloudyWing.DesktopKit.Updates.MudBlazor;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
 using NUnit.Framework;
@@ -47,6 +49,7 @@ public sealed class ThemeSynchronizationTests : ComponentTestBase {
     protected override void ConfigureContext(BunitContext context) {
         context.Services.AddSingleton<IThemePreferenceStore, SettingsThemePreferenceStore>();
         context.Services.AddDesktopKitMudBlazor();
+        context.Services.AddTestUpdates();
     }
 
     private async Task<IRenderedComponent<MainLayout>> RenderSettingsInLayoutAsync() {
@@ -54,7 +57,7 @@ public sealed class ThemeSynchronizationTests : ComponentTestBase {
         await settings.InitializeAsync(CancellationToken.None);
         Context.Services.AddSingleton(settings);
         Context.Services.AddSingleton<ILowQuotaTestNotificationService>(new UnusedTestNotificationService());
-        Context.ComponentFactories.AddStub<UpdateSettings>();
+        Context.ComponentFactories.AddStub<UpdateSettingsPanel>();
         popovers = Context.Render<MudPopoverProvider>();
         return Context.Render<MainLayout>(parameters => parameters.Add(layout => layout.Body, builder => {
             builder.OpenComponent<SettingsPage>(0);

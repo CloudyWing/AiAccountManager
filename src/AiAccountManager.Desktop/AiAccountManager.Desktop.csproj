@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <PackageReference Include="CloudyWing.DesktopKit.Hosting" />
+    <PackageReference Include="CloudyWing.DesktopKit.Updates.MudBlazor" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Wpf" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="Microsoft.Web.WebView2" />

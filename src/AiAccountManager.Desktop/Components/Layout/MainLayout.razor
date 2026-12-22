@@ -5,7 +5,12 @@
            ShowBusyIndicator="false"
            ShowThemeMenu="true"
            WrapInErrorBoundary="true">
-    @Body
+    <UpdateIndicator>
+        <UpdateReadyIndicator Href="/settings" ShowWhenAvailable="true" />
+    </UpdateIndicator>
+    <ChildContent>
+        @Body
+    </ChildContent>
 </AppLayout>
 
 @code {

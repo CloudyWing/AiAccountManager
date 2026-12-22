@@ -50,6 +50,10 @@ public sealed class AboutPageTests : ComponentTestBase {
     public async Task FolderButtons_OpenDataAndLogDirectories() {
         IRenderedComponent<AboutPage> cut = await RenderPageAsync();
 
+        Assert.That(
+            cut.FindAll("button").Where(button => button.TextContent.Trim() == "開啟資料資料夾").ToArray(),
+            Has.Length.EqualTo(1)
+        );
         cut.FindButton("開啟資料資料夾").Click();
         cut.FindButton("開啟記錄資料夾").Click();
 

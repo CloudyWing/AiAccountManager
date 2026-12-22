@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using CloudyWing.AiAccountManager.Application.Notifications;
 using CloudyWing.AiAccountManager.Application.Settings;
+using CloudyWing.AiAccountManager.Desktop.Updates;
 using CloudyWing.DesktopKit.Core;
 using CloudyWing.DesktopKit.Hosting;
 using CloudyWing.DesktopKit.Wpf;
@@ -26,13 +27,25 @@ public static class DesktopAppOptionsFactory {
     /// </summary>
     /// <returns>尚未掛接到 <see cref="System.Windows.Application"/> 的選項。</returns>
     public static DesktopAppOptions Create() {
+        return Create(Environment.GetEnvironmentVariable);
+    }
+
+    /// <summary>
+    /// 以指定的環境變數來源建立桌面程式的選項。
+    /// </summary>
+    /// <param name="getEnvironmentVariable">依名稱取得環境變數值。</param>
+    /// <returns>尚未掛接到 <see cref="System.Windows.Application"/> 的選項。</returns>
+    public static DesktopAppOptions Create(Func<string, string?> getEnvironmentVariable) {
+        ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
         DesktopAppOptions options = new() {
             AppId = AppId,
             DisplayName = AppIdentity.DisplayName,
             UICulture = CultureInfo.GetCultureInfo("zh-Hant"),
             RootComponentType = typeof(Components.App),
             ConfigureDataDirectory = ConfigureDataDirectory,
-            ApplyUpdateOnExit = false
+            ApplyUpdateOnExit = false,
+            // 隱藏到系統匣啟動時不會建立視窗內容，須由套件在啟動完成後開始檢查。
+            StartUpdateServiceOnStartup = true
         };
 
         options.MainWindow.Width = 1120;
@@ -49,6 +62,14 @@ public static class DesktopAppOptionsFactory {
         options.SingleInstance.Configure = (instance, app) =>
             ConfigureSingleInstance(instance, app.IsUserDataDirectoryRedirected);
         options.Velopack.StartupRegistrationValueName = GetStartupValueName(false);
+        // 資料目錄導向時不執行 Velopack 啟動步驟，避免從安裝目錄啟動時異動已安裝版的更新資料夾。
+        // 此步驟早於服務容器，只能依環境變數判定，條件與套件相同：值為完整路徑。
+        if (Path.IsPathFullyQualified(
+            getEnvironmentVariable(DesktopKitEnvironmentVariables.UserDataDirectory) ?? ""
+        )) {
+            options.Velopack.Replacement = () => { };
+        }
+
         options.WorkingDirectory.Configure = (workingDirectory, _) => workingDirectory.IsEnabled = true;
         options.StartupGuard.Configure = (guard, _) => ConfigureStartupGuard(guard);
         options.WebView2Runtime.Configure = (runtime, _) => ConfigureWebView2Runtime(runtime);
@@ -58,6 +79,11 @@ public static class DesktopAppOptionsFactory {
             builder.Services.AddAiAccountManagerDesktop(app.IsUserDataDirectoryRedirected);
         options.OnMainWindowCreated = (app, _) => {
             OnMainWindowCreated(app);
+            return Task.CompletedTask;
+        };
+        options.OnStarted = app => {
+            app.Services.GetRequiredService<UpdateFeedChangeHandler>();
+            app.Services.GetRequiredService<SettingsRecoveryHandler>();
             return Task.CompletedTask;
         };
 

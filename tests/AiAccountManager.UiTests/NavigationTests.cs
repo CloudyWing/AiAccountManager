@@ -71,7 +71,7 @@ public sealed class NavigationTests {
 
         Assert.Multiple(() => {
             Assert.That(Session.WaitForElement("檢查更新", ControlType.Button), Is.Not.Null);
-            Assert.That(Session.WaitForElement("保存更新來源", ControlType.Button), Is.Not.Null);
+            Assert.That(Session.WaitForElement("軟體更新", ControlType.Text), Is.Not.Null);
         });
     }
 

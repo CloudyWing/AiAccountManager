@@ -2,12 +2,15 @@ using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Agy;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Codex;
+using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Desktop.Hosting;
+using CloudyWing.AiAccountManager.Desktop.Isolation;
 using CloudyWing.AiAccountManager.Windows.Agy;
 using CloudyWing.AiAccountManager.Windows.Claude;
 using CloudyWing.AiAccountManager.Windows.Codex;
 using CloudyWing.AiAccountManager.Windows.Runtime;
 using CloudyWing.DesktopKit.Core;
+using CloudyWing.DesktopKit.Updates;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 
@@ -140,6 +143,38 @@ public sealed class DataDirectoryIsolationTests {
         }
     }
 
+    [Test]
+    public async Task Redirected_UpdateCheckNeverReachesUpdateSourceAsync() {
+        await using ServiceProvider provider = BuildProvider(isRedirected: true);
+        SettingsService settings = provider.GetRequiredService<SettingsService>();
+        await settings.InitializeAsync(CancellationToken.None);
+        IUpdateEngine engine = provider.GetRequiredService<IUpdateEngine>();
+        IUpdateService updates = provider.GetRequiredService<IUpdateService>();
+
+        updates.Start();
+        UpdateState state = await updates.CheckAsync();
+        UpdateApplyResult onExit = await updates.ApplyOnExitAsync();
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(engine, Is.TypeOf<IsolatedUpdateEngine>());
+            Assert.That(engine.IsInstalled, Is.False);
+            Assert.That(engine.HasPendingUpdate, Is.False);
+            Assert.That(state.Phase, Is.EqualTo(UpdatePhase.NotInstalled));
+            Assert.That(onExit.Status, Is.EqualTo(UpdateApplyStatus.Skipped));
+        }
+    }
+
+    [Test]
+    public void NotRedirected_KeepsPackageUpdateEngine() {
+        ServiceCollection services = new();
+
+        services.AddAiAccountManagerDesktop(false);
+
+        // 只比對註冊，不建立引擎，避免讀取已安裝版本的更新資料夾。
+        ServiceDescriptor engine = services.Single(descriptor => descriptor.ServiceType == typeof(IUpdateEngine));
+        Assert.That(engine.ImplementationType?.Name, Is.EqualTo("VelopackUpdateEngine"));
+    }
+
     private ServiceProvider BuildProvider(bool isRedirected) {
         ServiceCollection services = new();
         services.AddLogging();
@@ -147,6 +182,8 @@ public sealed class DataDirectoryIsolationTests {
             "AiAccountManager",
             new UserDataDirectoryOptions { RootOverride = root }
         ));
+        // 實際啟動時由套件宿主註冊。
+        services.AddSingleton<AtomicFileStore>();
         services.AddAiAccountManagerDesktop(isRedirected);
         return services.BuildServiceProvider();
     }
