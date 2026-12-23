@@ -224,7 +224,7 @@
                         ProgressMessage="@AddAccountProgressMessage"
                         StatusMessage="@addStatusMessage"
                         StatusSeverity="@addStatusSeverity"
-                        IsSubmitting="@(isBusy && activeAction is PageAction.CompleteAddAccount or PageAction.CancelAddAccount)"
+                        IsSubmitting="@(isPageLoading || isBusy && activeAction is PageAction.CompleteAddAccount or PageAction.CancelAddAccount)"
                         IsCompleting="@(isBusy && activeAction == PageAction.CompleteAddAccount)"
                         IsCancelling="@(isBusy && activeAction == PageAction.CancelAddAccount)"
                         OnConfirmRelogin="ConfirmReloginAsync"
@@ -267,6 +267,8 @@
 
     private string? handledAccountQuery;
     private readonly CancellationTokenSource pageLifetimeCancellation = new();
+    // 只供讀取、預覽與額度查詢使用。會改動登入狀態或帳號清單的作業傳入 CancellationToken.None：
+    // 離開頁面或 WebView 重建不得讓作業停在一半，結束程式時由 ClaudeOperationGate 的租約取消。
     private CancellationToken pageLifetimeToken;
     private readonly Dictionary<Guid, ClaudeQuotaSnapshot.View> quotaViews = [];
     private ClaudeAccountService.PageState? pageState;
@@ -473,7 +475,7 @@
             pageState = loadedState;
             if (pageState.CleanupPending) {
                 ClaudeDesktopSwitchService.SwitchResult cleanupResult = await Switches
-                    .RecoverPendingSwitchAsync(pageLifetimeToken);
+                    .RecoverPendingSwitchAsync(CancellationToken.None);
                 if (Volatile.Read(ref disposed) != 0) {
                     return;
                 }
@@ -532,8 +534,12 @@
             ClaudeAddAccountService.StartResult result = await AddAccounts.StartAsync(
                 newAlias,
                 reloginConfirmed,
-                pageLifetimeToken
+                CancellationToken.None
             );
+            if (Volatile.Read(ref disposed) != 0) {
+                return;
+            }
+
             switch (result.Outcome) {
                 case ClaudeAddAccountService.StartOutcome.ConfirmationRequired:
                     isReloginConfirmation = true;
@@ -567,7 +573,11 @@
 
         addStatusMessage = null;
         await RunPageActionAsync(PageAction.CompleteAddAccount, async () => {
-            ClaudeAddAccountService.CompleteResult result = await AddAccounts.CompleteAsync(pageLifetimeToken);
+            ClaudeAddAccountService.CompleteResult result = await AddAccounts.CompleteAsync(CancellationToken.None);
+            if (Volatile.Read(ref disposed) != 0) {
+                return;
+            }
+
             switch (result.Outcome) {
                 case ClaudeAddAccountService.CompleteOutcome.Saved:
                 case ClaudeAddAccountService.CompleteOutcome.SavedLaunchFailed:
@@ -603,7 +613,11 @@
 
         addStatusMessage = null;
         await RunPageActionAsync(PageAction.CancelAddAccount, async () => {
-            ClaudeAddAccountService.CancelResult result = await AddAccounts.CancelAsync(pageLifetimeToken);
+            ClaudeAddAccountService.CancelResult result = await AddAccounts.CancelAsync(CancellationToken.None);
+            if (Volatile.Read(ref disposed) != 0) {
+                return;
+            }
+
             switch (result.Outcome) {
                 case ClaudeAddAccountService.CancelOutcome.RestoredOriginal:
                 case ClaudeAddAccountService.CancelOutcome.RestoredPrevious:
@@ -635,8 +649,12 @@
         await RunPageActionAsync(PageAction.SaveCurrentAccount, async () => {
             ClaudeAddAccountService.SaveCurrentResult result = await AddAccounts.SaveCurrentAsync(
                 newAlias,
-                pageLifetimeToken
+                CancellationToken.None
             );
+            if (Volatile.Read(ref disposed) != 0) {
+                return;
+            }
+
             operationMessage = result.Message;
             switch (result.Outcome) {
                 case ClaudeAddAccountService.SaveCurrentOutcome.Saved:
@@ -724,7 +742,11 @@
 
         switchStatusMessage = null;
         await RunPageActionAsync(PageAction.Switch, async () => {
-            ClaudeDesktopSwitchService.SwitchResult result = await Switches.SwitchAsync(preview, pageLifetimeToken);
+            ClaudeDesktopSwitchService.SwitchResult result = await Switches.SwitchAsync(preview, CancellationToken.None);
+            if (Volatile.Read(ref disposed) != 0) {
+                return;
+            }
+
             switchStatusMessage = result.Message ?? SwitchResultMessage(result.Outcome, false);
             switchStatusSeverity = SwitchResultSeverity(result.Outcome);
             switchActionBlocked = result.Outcome != ClaudeDesktopSwitchService.SwitchOutcome.Succeeded;
@@ -746,7 +768,11 @@
 
         switchStatusMessage = null;
         await RunPageActionAsync(PageAction.Recover, async () => {
-            ClaudeDesktopSwitchService.SwitchResult result = await Switches.RecoverPendingSwitchAsync(pageLifetimeToken);
+            ClaudeDesktopSwitchService.SwitchResult result = await Switches.RecoverPendingSwitchAsync(CancellationToken.None);
+            if (Volatile.Read(ref disposed) != 0) {
+                return;
+            }
+
             switchStatusMessage = result.Message ?? SwitchResultMessage(result.Outcome, true);
             switchStatusSeverity = SwitchResultSeverity(result.Outcome);
             operationMessage = switchStatusMessage;
@@ -770,7 +796,8 @@
         pageError = null;
         try {
             await operation();
-        } catch (OperationCanceledException) when (pageLifetimeCancellation.IsCancellationRequested) {
+        } catch (Exception) when (Volatile.Read(ref disposed) != 0) {
+            // 頁面已移除，沒有可顯示訊息的畫面；重新進入頁面時會讀取作業留下的實際狀態。
         } catch (Exception) {
             operationMessage = action switch {
                 PageAction.StartAddAccount or PageAction.CompleteAddAccount or PageAction.CancelAddAccount
@@ -1170,7 +1197,7 @@
         await RunCatalogActionAsync(() => Accounts.UpdateAliasAsync(
             profile.ProfileId,
             alias,
-            pageLifetimeToken
+            CancellationToken.None
         ));
     }
 
@@ -1178,7 +1205,7 @@
         await RunCatalogActionAsync(() => Accounts.MoveAsync(
             profile.ProfileId,
             direction,
-            pageLifetimeToken
+            CancellationToken.None
         ));
     }
 
@@ -1209,7 +1236,7 @@
             return;
         }
 
-        await RunCatalogActionAsync(() => Accounts.RemoveAsync(profileId, pageLifetimeToken));
+        await RunCatalogActionAsync(() => Accounts.RemoveAsync(profileId, CancellationToken.None));
         removingProfile = null;
     }
 
@@ -1220,6 +1247,10 @@
 
         await RunPageActionAsync(PageAction.Catalog, async () => {
             ClaudeAccountService.MetadataResult result = await operation();
+            if (Volatile.Read(ref disposed) != 0) {
+                return;
+            }
+
             if (result.Message is not null) {
                 operationMessage = result.Message;
                 operationSeverity = result.Saved ? Severity.Success : Severity.Error;

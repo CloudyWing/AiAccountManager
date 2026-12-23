@@ -792,6 +792,8 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
 
     public Action? OnClose { get; set; }
 
+    public Func<CancellationToken, Task>? CloseGate { get; set; }
+
     public Action? OnLaunch { get; set; }
 
     public List<string> Operations { get; } = [];
@@ -827,7 +829,7 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
         return Task.FromResult(Status);
     }
 
-    public Task<bool> CloseGracefullyAsync(
+    public async Task<bool> CloseGracefullyAsync(
         IClaudeDesktopInstallationLocator.Installation installation,
         TimeSpan timeout,
         CancellationToken cancellationToken
@@ -836,12 +838,16 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
         CloseCallCount++;
         Operations.Add("close");
         OnClose?.Invoke();
+        if (CloseGate is not null) {
+            await CloseGate(cancellationToken);
+        }
+
         bool closeResult = closeResultSequence.TryDequeue(out bool result) ? result : CloseResult;
         if (closeResult) {
             Status = IClaudeDesktopProcessController.ProcessStatus.NotRunning;
         }
 
-        return Task.FromResult(closeResult);
+        return closeResult;
     }
 
     public Task LaunchAsync(
