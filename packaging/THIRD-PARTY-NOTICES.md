@@ -220,7 +220,7 @@ limitations under the License.
 
 ## CloudyWing.DesktopKit.Core
 
-- Version: 0.2.0
+- Version: 0.3.0
 - License: MIT
 
 # MIT License
@@ -235,7 +235,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## CloudyWing.DesktopKit.Hosting
 
-- Version: 0.2.0
+- Version: 0.3.0
 - License: MIT
 
 # MIT License
@@ -250,7 +250,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## CloudyWing.DesktopKit.MudBlazor
 
-- Version: 0.2.0
+- Version: 0.3.0
 - License: MIT
 
 # MIT License
@@ -265,7 +265,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## CloudyWing.DesktopKit.Security
 
-- Version: 0.2.0
+- Version: 0.3.0
 - License: MIT
 
 # MIT License
@@ -280,7 +280,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## CloudyWing.DesktopKit.Updates
 
-- Version: 0.2.0
+- Version: 0.3.0
 - License: MIT
 
 # MIT License
@@ -295,7 +295,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## CloudyWing.DesktopKit.Updates.MudBlazor
 
-- Version: 0.2.0
+- Version: 0.3.0
 - License: MIT
 
 # MIT License
@@ -310,7 +310,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## CloudyWing.DesktopKit.Wpf
 
-- Version: 0.2.0
+- Version: 0.3.0
 - License: MIT
 
 # MIT License
@@ -1160,7 +1160,7 @@ SOFTWARE.
 
 ## Microsoft.Extensions.Localization.Abstractions
 
-- Version: 10.0.8
+- Version: 10.0.16
 - License: MIT
 
 License source: https://github.com/dotnet/dotnet/blob/94ea82652cdd4e0f8046b5bd5becbd11461482ca/LICENSE.TXT
@@ -3180,7 +3180,7 @@ SOFTWARE.
 
 ## MudBlazor
 
-- Version: 9.11.0
+- Version: 9.16.0
 - License: MIT
 
 MIT License

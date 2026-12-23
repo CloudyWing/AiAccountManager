@@ -38,7 +38,7 @@ Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。�
 - WPF + Microsoft.NET.Sdk.Razor Blazor Hybrid、WebView2 Evergreen Runtime、MudBlazor。
 - Codex app-server rust-v0.162.1，封裝與執行前都核對官方 release binary hash。
 - Antigravity 額度需另行安裝並登入 agy CLI，agy 不隨產品封裝。
-- CloudyWing.DesktopKit 0.2.0 提供視窗、儲存、更新與測試支援的共用基底。
+- CloudyWing.DesktopKit 0.3.0 提供視窗、儲存、更新與測試支援的共用基底。
 - Velopack 1.2.161（由 DesktopKit 帶入）；NuGet 套件版本集中於 Directory.Packages.props。
 - NUnit 5 測試專案；元件互動測試使用 bUnit，端對端 UI 測試使用 FlaUI（UIA3）。
 
