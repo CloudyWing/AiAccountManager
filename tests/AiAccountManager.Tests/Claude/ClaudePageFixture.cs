@@ -4,6 +4,7 @@ using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Settings;
+using CloudyWing.AiAccountManager.Desktop.Components.Claude;
 using CloudyWing.AiAccountManager.Desktop.Components.Pages;
 using CloudyWing.AiAccountManager.Tests.Codex;
 using CloudyWing.DesktopKit.Core;
@@ -48,6 +49,8 @@ internal sealed class ClaudePageFixture : IAsyncDisposable {
     public required BusyCoordinator Coordinator { get; init; }
 
     public required ClaudeOperationGate Gate { get; init; }
+
+    public ClaudeAddAccountDialog AddAccountDialog => services.GetRequiredService<PageActivator>().AddAccountDialog!;
 
     public ClaudePage Page => services.GetRequiredService<PageActivator>().Page!;
 
@@ -186,10 +189,13 @@ internal sealed class ClaudePageFixture : IAsyncDisposable {
 
         public ClaudePage? Page { get; private set; }
 
+        public ClaudeAddAccountDialog? AddAccountDialog { get; private set; }
+
         public IComponent CreateInstance(Type componentType) {
             IComponent component = (IComponent)ActivatorUtilities.CreateInstance(services, componentType);
             Host = component as PageHost ?? Host;
             Page = component as ClaudePage ?? Page;
+            AddAccountDialog = component as ClaudeAddAccountDialog ?? AddAccountDialog;
             return component;
         }
     }

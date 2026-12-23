@@ -302,7 +302,8 @@
 
     private bool IsAddAccountInProgress => pageState?.AddAccountInProgress == true;
 
-    private bool IsAddAccountDialogVisible => ClaudeAddAccountDialog.IsVisibleFor(
+    // 載入失敗時對話框的按鈕沒有作用，又會遮住頁面的「重新載入」，因此載入成功後才依流程紀錄顯示。
+    private bool IsAddAccountDialogVisible => hasLoadedPage && ClaudeAddAccountDialog.IsVisibleFor(
         pageState?.AddAccountSession,
         isReloginConfirmation,
         isBusy && activeAction == PageAction.StartAddAccount

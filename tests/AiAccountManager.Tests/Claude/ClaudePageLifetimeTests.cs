@@ -1,5 +1,6 @@
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Claude;
+using CloudyWing.AiAccountManager.Desktop.Components.Claude;
 using CloudyWing.AiAccountManager.Desktop.Components.Pages;
 using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
@@ -82,6 +83,32 @@ public sealed class ClaudePageLifetimeTests {
             Assert.That(fixture.Process.LaunchCallCount, Is.EqualTo(1));
             Assert.That(html, Does.Contain("新增帳號進行中，完成或取消後會更新目前身分。"));
             AssertNoError(html);
+        }
+    }
+
+    [Test]
+    public async Task EnterPage_LoadFailsDuringAddAccount_ShowsReloadThenResumesDialogAsync() {
+        fixture.Process.CloseGate = null;
+        await fixture.InvokeAsync(fixture.Page, "StartAddAccountAsync");
+        await fixture.LeavePageAsync();
+        fixture.Repository.ThrowOnLoadAddAccountSession = true;
+
+        await fixture.EnterPageAsync();
+        string html = await WaitForLoadedAsync();
+        bool isVisibleAfterFailure = fixture.AddAccountDialog.Visible;
+        fixture.Repository.ThrowOnLoadAddAccountSession = false;
+        await fixture.InvokeAsync(fixture.Page, "RetryLoadAsync").WaitAsync(ClaudePageFixture.WaitLimit);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(html, Does.Contain("無法載入 Claude Desktop 帳號與身分狀態，請重新載入後再試。"));
+            Assert.That(isVisibleAfterFailure, Is.False);
+            Assert.That(fixture.AddAccountDialog.Visible, Is.True);
+            Assert.That(fixture.AddAccountDialog.IsSubmitting, Is.False);
+            Assert.That(fixture.AddAccountDialog.Mode, Is.EqualTo(ClaudeAddAccountDialog.DialogMode.AwaitingSignIn));
+            Assert.That(
+                fixture.Repository.AddAccountSession!.CurrentStage,
+                Is.EqualTo(ClaudeAddAccountSession.Stage.AwaitingSignIn)
+            );
         }
     }
 
