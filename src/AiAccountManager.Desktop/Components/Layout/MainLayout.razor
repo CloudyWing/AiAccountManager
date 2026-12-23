@@ -1,9 +1,12 @@
+@using CloudyWing.DesktopKit.Core
 @inherits LayoutComponentBase
 
 <AppLayout Title="@AppIdentity.DisplayName"
            NavItems="@NavItems"
            ShowBusyIndicator="false"
            ShowThemeMenu="true"
+           Version="@Version"
+           AboutHref="/about"
            WrapInErrorBoundary="true">
     <UpdateIndicator>
         <UpdateReadyIndicator Href="/settings" ShowWhenAvailable="true" />
@@ -14,6 +17,7 @@
 </AppLayout>
 
 @code {
+    private static readonly string Version = ApplicationVersion.FromAssembly(typeof(App).Assembly);
     private static readonly IReadOnlyList<AppNavItem> NavItems = [
         new() { Text = "儀表板", Href = "/", Icon = Icons.Material.Filled.Dashboard, Match = NavLinkMatch.All },
         new() { Text = "Claude", Href = "/claude", Icon = Icons.Material.Filled.Flare, Match = NavLinkMatch.All },

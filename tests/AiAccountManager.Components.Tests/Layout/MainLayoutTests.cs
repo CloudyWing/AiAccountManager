@@ -3,6 +3,7 @@ using Bunit;
 using CloudyWing.AiAccountManager.Components.Tests.Shared;
 using CloudyWing.AiAccountManager.Tests.Updates;
 using CloudyWing.AiAccountManager.Desktop.Components.Layout;
+using CloudyWing.DesktopKit.Core;
 using CloudyWing.DesktopKit.MudBlazor;
 using CloudyWing.DesktopKit.Updates;
 using Microsoft.AspNetCore.Components;
@@ -63,6 +64,23 @@ public sealed class MainLayoutTests : ComponentTestBase {
             Assert.That(cut.FindByLabel("主題：跟隨系統"), Is.Not.Null);
             Assert.That(cut.FindAll(".dk-busy-indicator"), Is.Empty);
         });
+    }
+
+    [Test]
+    public void Version_ShowsAssemblyVersionAndNavigatesToAbout() {
+        string expected = ApplicationVersion.FromAssembly(typeof(AiAccountManager.Desktop.App).Assembly);
+        IRenderedComponent<MainLayout> cut = RenderLayout(Content("頁面內容"));
+        NavigationManager navigation = Context.Services.GetRequiredService<NavigationManager>();
+        IElement version = cut.Find(".dk-drawer-version");
+        string text = version.TextContent;
+
+        version.Click();
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(expected, Is.Not.Empty);
+            Assert.That(text, Does.Contain(expected));
+            Assert.That(navigation.ToBaseRelativePath(navigation.Uri), Is.EqualTo("about"));
+        }
     }
 
     [Test]
