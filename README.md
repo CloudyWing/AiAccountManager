@@ -15,18 +15,18 @@ Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。�
 
 ## 功能
 
-- Codex OAuth profile 使用各自固定的 CODEX_HOME 與 Windows keyring；帳號身分確認後才保存 profile。
-- 切換 Codex Desktop 帳號時，先正常關閉 Desktop，再替換認證快照並重新啟動；失敗時回復原帳號。Windows 登出或關機時不重新啟動。
-- 新增與切換 Claude Desktop 帳號。辨識 MSIX 與直接安裝版，以 profile API 核對身分。
+- 保存多個 Codex 帳號，各帳號的登入資料互相隔離；確認帳號身分後才保存。
+- 切換 Codex Desktop 帳號時，先正常關閉 Desktop，換成目標帳號的登入後重新啟動；失敗時還原原帳號。Windows 登出或關機時不重新啟動。
+- 新增與切換 Claude Desktop 帳號。支援 MSIX 版與直接安裝版。
   - 新增帳號：按「新增帳號」後，工具會正常關閉執行中的 Claude Desktop、清除其登入資料並開啟 Desktop。Desktop 目前登入的帳號尚未保存或登入已失效時，會先請使用者確認再清除。在 Desktop 登入要加入的帳號後按「完成並保存」，保存後 Desktop 會再次開啟。中途按「取消」會還原清除前的登入狀態。
   - 保存目前帳號：Desktop 目前登入的帳號通過身分確認時，可按「保存目前帳號」直接保存。工具會關閉 Desktop 後保存，不清除登入資料，Desktop 原本開著時會再次開啟。
-- Claude 切換帳號時，將來源帳號的 Code Session 索引覆蓋到目標帳號；新增帳號不會改變 Session 索引。對話 transcript 為同機共用檔案，不複製或改寫。
+- Claude 切換帳號時，目標帳號的 Code Session 清單會改為與原帳號相同，對話內容不變；新增帳號不會改變 Session 清單。
 - 顯示 Claude 與 Codex 各帳號、Antigravity 目前登入帳號的額度、重置時間與最後成功更新時間。Antigravity 剩餘 100% 的視窗顯示「額度充足」。無成功資料時顯示未知，不填入 0%。
-- 支援手動刷新及 1、5、15、30 分鐘排程，錯誤會保留最後一份完整快照並依退避時間重試。
-- 額度偏低時發出系統匣通知，同一個額度視窗以分鐘精度去重，每輪只發一則。
-- 重複啟動時喚醒既有視窗，不建立第二份背景服務；既有程序無回應時提示使用者。
+- 支援手動刷新及 1、5、15、30 分鐘排程，查詢失敗時保留最後一次成功的額度，稍後自動重試。
+- 額度偏低時發出系統匣通知，同一個額度視窗在重置前只通知一次。
+- 重複啟動時開啟既有視窗；既有程序無回應時提示使用者。
 - Windows 畫面引擎失效而使程式停止回應或結束時，自動重新啟動並依先前的視窗狀態顯示或隱藏；短時間內連續失效時不再重新啟動。
-- 設定保存於目前 Windows 使用者的本機資料目錄；主題可在視窗頂端的主題選單或設定頁的「外觀」切換，可選跟隨系統、淺色或深色。
+- 主題可在視窗頂端的主題選單或設定頁的「外觀」切換，可選跟隨系統、淺色或深色。
 - 記住視窗的位置與大小，下次啟動時沿用。
 - 系統匣圖示的右鍵選單可直接前往 Claude、Codex、Antigravity 與設定頁，也可在不開啟視窗的情況下重新整理全部額度。
 - 可設定登入 Windows 時自動啟動，並選擇是否以最小化狀態常駐於系統匣（預設勾選）。
@@ -43,7 +43,7 @@ Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。�
 - Velopack 1.2.161（由 DesktopKit 帶入）；NuGet 套件版本集中於 Directory.Packages.props。
 - NUnit 5 測試專案；元件互動測試使用 bUnit，端對端 UI 測試使用 FlaUI（UIA3）。
 
-安裝器會處理 Microsoft Edge WebView2 Evergreen Runtime，程式啟動時仍會檢查 Runtime。產品使用目前 Windows 使用者的 DPAPI 保護本機 identity key；Codex OAuth token 由隔離 profile 的 Codex app-server/keyring 管理，不寫入產品 JSON 檔。
+安裝器會處理 Microsoft Edge WebView2 Evergreen Runtime。登入資料只保存在本機並加密，保存方式見 [docs/local-data.md](docs/local-data.md)。
 
 ## 安裝
 
@@ -55,7 +55,7 @@ Windows x64 桌面應用程式，以 WPF 承載 Blazor Hybrid 與 MudBlazor。�
 winget install CloudyWing.AiAccountManager
 ```
 
-每次發佈正式版時，release workflow 會自動把 manifest 以 PR 提交至 `microsoft/winget-pkgs`。PR 經 winget-pkgs 審核合併後，該版本才能用上述命令安裝；審核期間請改用 GitHub Releases 的安裝檔。
+新版本需經 WinGet 審核後才能用上述命令安裝，審核期間請改用 GitHub Releases 的安裝檔。
 
 ## 疑難排解
 
@@ -104,30 +104,18 @@ dotnet test .\tests\AiAccountManager.UiTests\AiAccountManager.UiTests.csproj -c 
 
 若要測試其他位置的執行檔，可設定 `AIACCOUNTMANAGER_DESKTOP_EXE` 環境變數指定完整路徑。執行整個方案的測試時，可用 `--filter "TestCategory!=UI"` 排除 UI 測試。
 
-所有驗證與 packaging 命令需在 Windows 執行。細節見 [docs/packaging.md](docs/packaging.md)。
+所有驗證命令需在 Windows 執行。
 
 ## 資料位置
 
-- 設定、catalog、quota 快照與 DPAPI-protected identity key：%LOCALAPPDATA%\AiAccountManager\data
-- Codex profile home：%LOCALAPPDATA%\AiAccountManager\data\codex-profiles\<guid>\CODEX_HOME
-- Codex Desktop 登入快照與切換交易紀錄（DPAPI 保護）：%LOCALAPPDATA%\AiAccountManager\data\codex-desktop
-- 視窗位置與大小：%LOCALAPPDATA%\AiAccountManager\data\window.json
-- 記錄檔：%LOCALAPPDATA%\AiAccountManager\data\logs 下的 app.log 與 webview-recovery.log
-- Velopack 安裝檔案：%LOCALAPPDATA%\ai-account-manager\current
+- 帳號、設定、額度與記錄檔：`%LOCALAPPDATA%\AiAccountManager\data`，記錄檔在其中的 `logs` 資料夾。
+- 程式安裝檔案：`%LOCALAPPDATA%\ai-account-manager\current`
 
-開啟儀表板或 Codex 頁時，會讀取 Codex Desktop 的 `%USERPROFILE%\.codex\auth.json` 以辨識目前登入的帳號；只有切換帳號時才會寫入。切換會先正常關閉 Codex Desktop，寫入目標帳號的登入快照並確認身分後再重新開啟；失敗時還原原本的登入。切換中斷後按「還原 Desktop 登入」時，若 Codex Desktop 已改用其他登入，會保留目前的登入。CODEX_HOME 路徑以 profile GUID 固定，刪除 profile 會先清除該隔離 home 的 keyring entry。
+各檔案的用途與登入資料的讀寫時機見 [docs/local-data.md](docs/local-data.md)。
 
 ## 本機封裝
 
-package-windows.ps1 需要本機的 app-server ZIP cache 與 Velopack CLI。Velopack CLI 以 dotnet local tool 宣告於 .config\dotnet-tools.json，腳本會先執行 `dotnet tool restore` 再呼叫 `dotnet tool run vpk`。app-server ZIP 預設讀取 repository .local 目錄，也可提供可攜參數：
-
-```powershell
-pwsh -NoProfile -File .\scripts\package-windows.ps1 -Version <version> -AppServerZipPath .\.local\cache\codex-app-server\rust-v0.162.1\codex-app-server-x86_64-pc-windows-msvc.exe.zip
-```
-
-需要改用其他位置的 vpk.exe 時，以 `-VpkToolPath` 指定。
-
-輸出包含 `artifacts\releases\ai-account-manager-win-Setup.exe`、Velopack .nupkg、releases.win.json、第三方 notices 與 SHA-256 manifest。驗證通過後會替換 `artifacts\releases` 與 `outputs\first-release`，不使用版本子目錄。封裝腳本不執行安裝器，也不發布更新 feed。
+產生安裝檔與更新套件的步驟見 [docs/packaging.md](docs/packaging.md)。
 
 ## 授權
 

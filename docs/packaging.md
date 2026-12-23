@@ -40,7 +40,7 @@ Release build 使用專案設定的 win-x64 與 self-contained 屬性，供 pack
 
     pwsh -NoProfile -File .\scripts\package-windows.ps1 -Version <version> -AppServerZipPath <verified-app-server-zip> -VpkToolPath <vpk-1.2.161-executable> -NugetPackagesPath <nuget-package-cache>
 
-腳本先核對 app-server ZIP 的 SHA-256，再以 Velopack 封裝 win-x64 安裝檔，產物包含 `ai-account-manager-win-Setup.exe`、.nupkg、releases.win.json 與記錄各檔 SHA-256 的 release-artifacts.json。全部驗證通過後才替換 `artifacts\releases` 與 `outputs\first-release`，驗證失敗時兩個目錄維持原樣。
+腳本先核對 app-server ZIP 的 SHA-256，再以 Velopack 封裝 win-x64 安裝檔，產物包含 `ai-account-manager-win-Setup.exe`、.nupkg、releases.win.json 與記錄各檔 SHA-256 的 release-artifacts.json，套件內含第三方 notices。全部驗證通過後才替換 `artifacts\releases` 與 `outputs\first-release`，驗證失敗時兩個目錄維持原樣。
 
 版本說明取自 CHANGELOG.md 的 `## v<版本>` 段落，有新版時，使用者會在設定頁看到該內容。沒有該段落時腳本輸出警告，仍完成不含版本說明的封裝。
 
