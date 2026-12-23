@@ -329,7 +329,8 @@ public sealed class CodexLocalIdentityServiceTests {
         fixture.Notifier.RaiseFileChanged();
 
         using (Assert.EnterMultipleScope()) {
-            Assert.That(fixture.Reader.ReadCount, Is.EqualTo(2));
+            // 檔案變更後由背景讀取，須等待讀取完成。
+            Assert.That(() => fixture.Reader.ReadCount, Is.EqualTo(2).After(5000, 10));
             Assert.That(fixture.Service.CurrentSnapshot.Status, Is.EqualTo(CodexLocalIdentityStatus.FileMissing));
         }
     }
