@@ -88,6 +88,11 @@ public static class DesktopServiceCollectionExtensions {
         services.AddSingleton<QuotaNotificationCoordinator>();
         services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<QuotaNotificationCoordinator>());
         services.AddQuotaSchedulerHostedServices();
+        services.AddSingleton<QuotaRefreshService>();
+        services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<QuotaRefreshService>());
+        services.AddSingleton<MainWindowPresenter>();
+        services.AddSingleton<IMainWindowPresenter>(provider => provider.GetRequiredService<MainWindowPresenter>());
+        services.AddSingleton<TrayMenu>();
 
         services.AddWindowsAdapters();
         if (isUserDataDirectoryRedirected) {

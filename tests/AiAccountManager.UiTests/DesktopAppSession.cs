@@ -35,15 +35,7 @@ public static class DesktopAppSession {
     /// <param name="dataDirectory">指定沿用的資料目錄；未指定時使用本次工作階段的暫存目錄。</param>
     /// <returns>已就緒的工作階段。</returns>
     public static PackageSession Launch(string? dataDirectory = null) {
-        string executablePath = ResolveExecutablePath();
-        if (!File.Exists(executablePath)) {
-            Assert.Ignore($"找不到 Desktop 執行檔：{executablePath}。請先建置方案，或以環境變數 {ExecutablePathVariable} 指定路徑。");
-        }
-
-        PackageLaunchOptions options = new() {
-            ExecutablePath = executablePath,
-            TemporaryRootName = "AiAccountManager.UiTests"
-        };
+        PackageLaunchOptions options = CreateLaunchOptions();
         if (dataDirectory is not null) {
             AssertIsolated(dataDirectory);
             options.EnvironmentVariables[DataDirectoryVariable] = dataDirectory;
@@ -58,6 +50,22 @@ public static class DesktopAppSession {
         }
 
         return session;
+    }
+
+    /// <summary>
+    /// 建立指向 Desktop 執行檔的啟動選項，資料目錄由套件導向暫存目錄。找不到執行檔時略過測試。
+    /// </summary>
+    /// <returns>可再調整參數與環境變數的啟動選項。</returns>
+    public static PackageLaunchOptions CreateLaunchOptions() {
+        string executablePath = ResolveExecutablePath();
+        if (!File.Exists(executablePath)) {
+            Assert.Ignore($"找不到 Desktop 執行檔：{executablePath}。請先建置方案，或以環境變數 {ExecutablePathVariable} 指定路徑。");
+        }
+
+        return new() {
+            ExecutablePath = executablePath,
+            TemporaryRootName = "AiAccountManager.UiTests"
+        };
     }
 
     /// <summary>

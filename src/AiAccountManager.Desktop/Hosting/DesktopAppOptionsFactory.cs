@@ -21,7 +21,6 @@ public static class DesktopAppOptionsFactory {
 
     private const string UiTestsName = "AiAccountManager.UiTests";
     private const string TrayFailureMessage = "無法顯示系統匣圖示，視窗仍保持開啟。";
-    private const string NavigationFailureMessage = "無法開啟通知對應的帳號管理頁。";
 
     /// <summary>
     /// 建立桌面程式的選項。
@@ -64,8 +63,10 @@ public static class DesktopAppOptionsFactory {
         options.MainWindow.MinHeight = 600;
         options.MainWindow.ConfigureWebView = (webView, app) =>
             ConfigureWebView(webView, app.Services.GetRequiredService<UserDataDirectory>());
-        options.MainWindow.Tray.Configure = (tray, _) =>
+        options.MainWindow.Tray.Configure = (tray, app) => {
             tray.IconUri = new Uri("pack://application:,,,/Assets/ai-account-manager.ico");
+            app.Services.GetRequiredService<TrayMenu>().Configure(tray);
+        };
         options.MainWindow.CloseController.Configure = (close, app) =>
             ConfigureClose(close, app.Services.GetRequiredService<SettingsService>());
 
@@ -233,6 +234,7 @@ public static class DesktopAppOptionsFactory {
         DesktopTrayService tray = app.Services.GetRequiredService<DesktopTrayService>();
         SettingsService settings = app.Services.GetRequiredService<SettingsService>();
         INotificationSink notifications = app.Services.GetRequiredService<INotificationSink>();
+        MainWindowPresenter presenter = app.Services.GetRequiredService<MainWindowPresenter>();
 
         void UpdateTrayVisibility() => UpdateTrayIcon(
             window,
@@ -246,18 +248,10 @@ public static class DesktopAppOptionsFactory {
             tray.Attach(trayIcon);
         }
 
+        presenter.Attach(app);
         window.IsVisibleChanged += (_, _) => UpdateTrayVisibility();
         settings.StateChanged += (_, _) => window.Dispatcher.BeginInvoke(new Action(UpdateTrayVisibility));
-        notifications.Activated += provider => window.Dispatcher.BeginInvoke(new Action(async () => {
-            try {
-                WindowActivation.Restore(window);
-                if (app.WebViewHost is { } webViewHost) {
-                    await webViewHost.NavigateToAsync("/" + provider);
-                }
-            } catch (Exception) {
-                MessageBox.Show(NavigationFailureMessage, AppIdentity.DisplayName, MessageBoxButton.OK, MessageBoxImage.Error);
-            }
-        }));
+        notifications.Activated += provider => presenter.Open("/" + provider);
 
         // 視窗尚未顯示，以即將顯示的狀態判定圖示，避免啟動時先出現又立即移除。
         try {
