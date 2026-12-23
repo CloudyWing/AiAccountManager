@@ -474,6 +474,7 @@ body {
 
 .codex-remove-account-dialog .mud-dialog-content,
 .claude-remove-account-dialog .mud-dialog-content {
+  overflow-wrap: anywhere;
   max-height: 60vh;
   overflow-y: auto;
 }
