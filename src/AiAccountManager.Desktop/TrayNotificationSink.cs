@@ -9,13 +9,13 @@ public sealed class TrayNotificationSink : INotificationSink, IDisposable {
     private static readonly Action<ILogger, Exception?> LogSendFailure = LoggerMessage.Define(
         LogLevel.Warning, new EventId(1, nameof(LogSendFailure)), "無法顯示通知氣泡，將在下次刷新時重試。"
     );
-    private readonly IUserNotificationService notifications;
+    private readonly TrayNotificationQueue notifications;
     private readonly ILogger<TrayNotificationSink>? logger;
 
     /// <summary>初始化氣泡通知介面。</summary>
-    /// <param name="notifications">系統匣通知服務。</param>
+    /// <param name="notifications">系統匣通知佇列。</param>
     /// <param name="logger">通知失敗的日誌。</param>
-    public TrayNotificationSink(IUserNotificationService notifications, ILogger<TrayNotificationSink>? logger = null) {
+    public TrayNotificationSink(TrayNotificationQueue notifications, ILogger<TrayNotificationSink>? logger = null) {
         ArgumentNullException.ThrowIfNull(notifications);
         this.notifications = notifications;
         this.logger = logger;
@@ -26,14 +26,12 @@ public sealed class TrayNotificationSink : INotificationSink, IDisposable {
     public event Action<string>? Activated;
 
     /// <inheritdoc />
-    public Task<bool> SendAsync(NotificationRequest request, CancellationToken cancellationToken) {
-        if (cancellationToken.IsCancellationRequested) {
-            return Task.FromCanceled<bool>(cancellationToken);
-        }
+    public async Task<bool> SendAsync(NotificationRequest request, CancellationToken cancellationToken) {
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (request.Provider is not ("claude" or "codex" or "agy") || string.IsNullOrWhiteSpace(request.Type)
             || string.IsNullOrWhiteSpace(request.Title) || string.IsNullOrWhiteSpace(request.Message)) {
-            return Task.FromResult(false);
+            return false;
         }
 
         try {
@@ -41,13 +39,13 @@ public sealed class TrayNotificationSink : INotificationSink, IDisposable {
             UserNotification notification = new(request.Title, request.Message) {
                 Data = request.Activatable ? request.Provider : null
             };
-            return Task.FromResult(notifications.TryShow(notification));
-        } catch (Exception exception) {
+            return await notifications.ShowAsync(notification, null, cancellationToken);
+        } catch (Exception exception) when (!cancellationToken.IsCancellationRequested) {
             if (logger is not null) {
                 LogSendFailure(logger, exception);
             }
 
-            return Task.FromResult(false);
+            return false;
         }
     }
 

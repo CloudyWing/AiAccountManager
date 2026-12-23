@@ -97,6 +97,7 @@ public static class DesktopAppOptionsFactory {
         options.OnStarted = app => {
             app.Services.GetRequiredService<UpdateFeedChangeHandler>();
             app.Services.GetRequiredService<SettingsRecoveryHandler>();
+            app.Services.GetRequiredService<UpdateAvailableNotifier>();
             return Task.CompletedTask;
         };
 

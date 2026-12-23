@@ -82,6 +82,7 @@ public static class DesktopServiceCollectionExtensions {
         services.AddSingleton<DesktopTrayService>();
         services.AddSingleton<ITrayService>(provider => provider.GetRequiredService<DesktopTrayService>());
         services.AddSingleton<IUserNotificationService>(provider => provider.GetRequiredService<DesktopTrayService>());
+        services.AddSingleton<TrayNotificationQueue>();
         services.AddSingleton<INotificationSink, TrayNotificationSink>();
         services.AddSingleton<ILowQuotaTestNotificationService, LowQuotaTestNotificationService>();
         services.AddSingleton<LowQuotaNotificationEvaluator>();
@@ -90,9 +91,12 @@ public static class DesktopServiceCollectionExtensions {
         services.AddQuotaSchedulerHostedServices();
         services.AddSingleton<QuotaRefreshService>();
         services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<QuotaRefreshService>());
+        // 背景服務依註冊的相反順序停止，通知佇列須排在會送出通知的服務之後。
+        services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<TrayNotificationQueue>());
         services.AddSingleton<MainWindowPresenter>();
         services.AddSingleton<IMainWindowPresenter>(provider => provider.GetRequiredService<MainWindowPresenter>());
         services.AddSingleton<TrayMenu>();
+        services.AddSingleton<UpdateAvailableNotifier>();
 
         services.AddWindowsAdapters();
         if (isUserDataDirectoryRedirected) {
