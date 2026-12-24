@@ -72,6 +72,18 @@ public sealed class LowQuotaNotificationEvaluatorTests {
     }
 
     [Test]
+    public async Task EvaluateAsync_CanceledRightAfterSend_StillPersistsSentState() {
+        using CancellationTokenSource cancellation = new();
+        FakeSink sink = new() { AfterSend = cancellation.Cancel };
+        FakeStore store = new();
+        LowQuotaNotificationEvaluator evaluator = new(sink, store);
+
+        await evaluator.EvaluateAsync([Snapshot(Guid.NewGuid(), 15, null)], true, 20, cancellation.Token);
+
+        Assert.That(store.Keys, Has.Count.EqualTo(1));
+    }
+
+    [Test]
     public async Task EvaluateAsync_MinuteJitterAndNextMinute_NotifiesOncePerCycle() {
         FakeSink sink = new();
         LowQuotaNotificationEvaluator evaluator = new(sink, new FakeStore());
@@ -296,9 +308,11 @@ public sealed class LowQuotaNotificationEvaluatorTests {
     private sealed class FakeSink : INotificationSink {
         public event Action<string>? Activated { add { } remove { } }
         public bool Succeed { get; set; } = true;
+        public Action? AfterSend { get; set; }
         public List<NotificationRequest> Messages { get; } = [];
         public Task<bool> SendAsync(NotificationRequest request, CancellationToken cancellationToken) {
             Messages.Add(request);
+            AfterSend?.Invoke();
             return Task.FromResult(Succeed);
         }
     }
@@ -314,6 +328,7 @@ public sealed class LowQuotaNotificationEvaluatorTests {
             return Task.FromResult(InitialKeys.Count > 0 ? InitialKeys : Keys);
         }
         public Task SaveAsync(IReadOnlyCollection<string> keys, CancellationToken cancellationToken) {
+            cancellationToken.ThrowIfCancellationRequested();
             SaveCount++;
             if (FailNextSave) {
                 FailNextSave = false;

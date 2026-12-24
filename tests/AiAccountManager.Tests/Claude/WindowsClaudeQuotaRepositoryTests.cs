@@ -1,7 +1,9 @@
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Windows.Claude;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Claude;
@@ -12,8 +14,8 @@ public sealed class WindowsClaudeQuotaRepositoryTests {
     public async Task SaveAndLoadAsync_StoresQuotaViewsByProfileId() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        JsonClaudeQuotaRepository repository = new(new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        JsonClaudeQuotaRepository repository = new(new AtomicFileStore(dataDirectory));
         Guid firstProfileId = new("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
         Guid secondProfileId = new("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
         ClaudeQuotaSnapshot.View firstView = CreateFreshView(firstProfileId, 25m);
@@ -43,8 +45,8 @@ public sealed class WindowsClaudeQuotaRepositoryTests {
     public async Task SaveAsync_ReturnsConflictWhenExpectedProfileHashIsStale() {
         using WindowsClaudeTestWorkspace workspace = new();
         string appDataPath = Path.Combine(workspace.RootPath, "application-data");
-        CurrentUserDataDirectory dataDirectory = new(appDataPath);
-        JsonClaudeQuotaRepository repository = new(new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(appDataPath);
+        JsonClaudeQuotaRepository repository = new(new AtomicFileStore(dataDirectory));
         Guid profileId = new("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
         ClaudeQuotaSnapshot.View first = CreateFreshView(profileId, 10m);
         ClaudeQuotaSnapshot.View second = CreateFreshView(profileId, 20m);

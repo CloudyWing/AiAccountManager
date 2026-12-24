@@ -24,28 +24,37 @@ public sealed class QuotaNotificationCoordinator : BackgroundService {
         SingleReader = true
     });
     private readonly AsyncLocal<bool> reading = new();
+    private readonly Lock evaluationGate = new();
     private readonly CodexQuotaService codex;
     private readonly ClaudeQuotaService claude;
     private readonly AgyQuotaService agy;
+    private readonly CodexDesktopSwitchService codexSwitch;
+    private readonly ClaudeDesktopSwitchService claudeSwitch;
     private readonly SettingsService settings;
     private readonly DashboardOverviewReader reader;
     private readonly LowQuotaNotificationEvaluator evaluator;
     private readonly ILogger<QuotaNotificationCoordinator> logger;
+    private CancellationTokenSource? evaluation;
 
     /// <summary>初始化額度通知生命週期。</summary>
     /// <param name="codex">Codex 額度服務。</param>
     /// <param name="claude">Claude 額度服務。</param>
     /// <param name="agy">Antigravity 額度服務。</param>
+    /// <param name="codexSwitch">Codex Desktop 帳號切換服務。</param>
+    /// <param name="claudeSwitch">Claude Desktop 帳號切換服務。</param>
     /// <param name="settings">設定服務。</param>
     /// <param name="reader">安全快照讀取器。</param>
     /// <param name="evaluator">通知評估器。</param>
     /// <param name="logger">日誌。</param>
     public QuotaNotificationCoordinator(CodexQuotaService codex, ClaudeQuotaService claude, AgyQuotaService agy,
-        SettingsService settings, DashboardOverviewReader reader, LowQuotaNotificationEvaluator evaluator,
+        CodexDesktopSwitchService codexSwitch, ClaudeDesktopSwitchService claudeSwitch, SettingsService settings,
+        DashboardOverviewReader reader, LowQuotaNotificationEvaluator evaluator,
         ILogger<QuotaNotificationCoordinator> logger) {
         this.codex = codex;
         this.claude = claude;
         this.agy = agy;
+        this.codexSwitch = codexSwitch;
+        this.claudeSwitch = claudeSwitch;
         this.settings = settings;
         this.reader = reader;
         this.evaluator = evaluator;
@@ -60,26 +69,35 @@ public sealed class QuotaNotificationCoordinator : BackgroundService {
         codex.StateChanged += OnStateChanged;
         claude.StateChanged += OnStateChanged;
         agy.StateChanged += OnStateChanged;
+        codexSwitch.StateChanged += OnStateChanged;
+        claudeSwitch.StateChanged += OnStateChanged;
         settings.StateChanged += OnStateChanged;
         RequestEvaluation();
         try {
             await foreach (bool _ in queue.Reader.ReadAllAsync(stoppingToken)) {
+                using CancellationTokenSource currentEvaluation = CancellationTokenSource
+                    .CreateLinkedTokenSource(stoppingToken);
+                CancellationToken evaluationToken = currentEvaluation.Token;
+                lock (evaluationGate) {
+                    evaluation = currentEvaluation;
+                }
+
                 try {
                     AppSettings? current = settings.Settings;
                     if (current?.LowQuotaNotificationsEnabled != true) {
                         continue;
                     }
                     reading.Value = true;
-                    NotificationSnapshot? codexSnapshot = await ReadSnapshotAsync(reader.ReadCodexNotificationAsync, stoppingToken);
-                    NotificationSnapshot? claudeSnapshot = await ReadSnapshotAsync(reader.ReadClaudeNotificationAsync, stoppingToken);
-                    IReadOnlyList<NotificationSnapshot> agySnapshots = await ReadSnapshotsAsync(reader.ReadAgyNotificationsAsync, stoppingToken);
+                    NotificationSnapshot? codexSnapshot = await ReadSnapshotAsync(reader.ReadCodexNotificationAsync, evaluationToken);
+                    NotificationSnapshot? claudeSnapshot = await ReadSnapshotAsync(reader.ReadClaudeNotificationAsync, evaluationToken);
+                    IReadOnlyList<NotificationSnapshot> agySnapshots = await ReadSnapshotsAsync(reader.ReadAgyNotificationsAsync, evaluationToken);
                     List<NotificationSnapshot> snapshots = [];
                     if (codexSnapshot is not null) { snapshots.Add(codexSnapshot); }
                     if (claudeSnapshot is not null) { snapshots.Add(claudeSnapshot); }
                     snapshots.AddRange(agySnapshots);
                     current = settings.Settings;
                     IReadOnlyList<NotificationDecision> decisions = await evaluator.EvaluateAsync(
-                        snapshots, current?.LowQuotaNotificationsEnabled == true, current?.LowQuotaThresholdPercent ?? 0, stoppingToken
+                        snapshots, current?.LowQuotaNotificationsEnabled == true, current?.LowQuotaThresholdPercent ?? 0, evaluationToken
                     );
                     foreach (NotificationDecision decision in decisions) {
                         LogDecision(logger, decision.Provider, decision.WindowKey, decision.Cycle, decision.DedupHit,
@@ -87,10 +105,15 @@ public sealed class QuotaNotificationCoordinator : BackgroundService {
                     }
                 } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                     break;
+                } catch (OperationCanceledException) when (evaluationToken.IsCancellationRequested) {
+                    // 評估期間狀態已改變，下一輪以新的狀態重新評估。
                 } catch (Exception exception) {
                     LogEvaluationFailure(logger, exception);
                 } finally {
                     reading.Value = false;
+                    lock (evaluationGate) {
+                        evaluation = null;
+                    }
                 }
             }
         } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
@@ -98,6 +121,8 @@ public sealed class QuotaNotificationCoordinator : BackgroundService {
             codex.StateChanged -= OnStateChanged;
             claude.StateChanged -= OnStateChanged;
             agy.StateChanged -= OnStateChanged;
+            codexSwitch.StateChanged -= OnStateChanged;
+            claudeSwitch.StateChanged -= OnStateChanged;
             settings.StateChanged -= OnStateChanged;
         }
     }
@@ -128,8 +153,15 @@ public sealed class QuotaNotificationCoordinator : BackgroundService {
     }
 
     private void OnStateChanged(object? sender, EventArgs e) {
-        if (!reading.Value) {
+        if (reading.Value) {
+            return;
+        }
+
+        // 排入與取消在同一個鎖內完成，否則剛排入的評估可能已經開始而被取消，之後無人接手。
+        lock (evaluationGate) {
             RequestEvaluation();
+            // 事件可能來自 UI 執行緒，取消後的續行不在此執行。
+            _ = evaluation?.CancelAsync();
         }
     }
 }

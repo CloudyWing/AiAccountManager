@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Agy;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Windows.Agy;
 
@@ -17,34 +18,34 @@ public sealed class JsonAgyQuotaRepository : IAgyQuotaRepository {
     private const int MaximumFailureCount = 30;
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
     private static readonly string RelativePath = Path.Combine("agy-quota", "quota.json");
-    private readonly AtomicJsonFileStore fileStore;
+    private readonly AtomicFileStore fileStore;
 
     /// <summary>
     /// 建立 Antigravity 額度 JSON repository。
     /// </summary>
     /// <param name="fileStore">提供原子 JSON 寫入的檔案 store。</param>
-    public JsonAgyQuotaRepository(AtomicJsonFileStore fileStore) {
+    public JsonAgyQuotaRepository(AtomicFileStore fileStore) {
         this.fileStore = fileStore ?? throw new ArgumentNullException(nameof(fileStore));
     }
 
     /// <inheritdoc />
     public async Task<IAgyQuotaRepository.Snapshot?> LoadAsync(CancellationToken cancellationToken) {
-        AtomicJsonFileStore.ReadResult file = await fileStore.ReadAsync(RelativePath, cancellationToken);
+        FileReadResult file = await fileStore.ReadAsync(RelativePath, cancellationToken);
         if (!file.Exists) {
             return null;
         }
 
         // 內容無效時仍回傳雜湊，讓服務可以用下一次的查詢結果覆寫損毀的檔案。
         if (file.Content.Length > MaximumSnapshotBytes) {
-            return new IAgyQuotaRepository.Snapshot(null, file.Sha256);
+            return new IAgyQuotaRepository.Snapshot(null, file.Sha256!);
         }
 
         QuotaDocument? document = TryDeserialize(file.Content);
         if (document is null || document.SchemaVersion != 1 || document.View is null || !IsValidView(document.View)) {
-            return new IAgyQuotaRepository.Snapshot(null, file.Sha256);
+            return new IAgyQuotaRepository.Snapshot(null, file.Sha256!);
         }
 
-        return new IAgyQuotaRepository.Snapshot(document.View, file.Sha256);
+        return new IAgyQuotaRepository.Snapshot(document.View, file.Sha256!);
     }
 
     /// <inheritdoc />
@@ -63,20 +64,20 @@ public sealed class JsonAgyQuotaRepository : IAgyQuotaRepository {
         }
 
         byte[] content = JsonSerializer.SerializeToUtf8Bytes(new QuotaDocument(1, view), JsonOptions);
-        AtomicJsonFileStore.WriteResult write = await fileStore.WriteAsync(
+        AtomicWriteResult write = await fileStore.SaveExpectedAsync(
             RelativePath,
             expectedSha256,
             content,
             IsValidDocument,
             cancellationToken
         );
-        if (!write.Saved) {
+        if (write.Status != AtomicWriteStatus.Saved) {
             return new IAgyQuotaRepository.SaveResult(false, null, true);
         }
 
         return new IAgyQuotaRepository.SaveResult(
             true,
-            new IAgyQuotaRepository.Snapshot(view, write.Sha256),
+            new IAgyQuotaRepository.Snapshot(view, write.Sha256!),
             false
         );
     }

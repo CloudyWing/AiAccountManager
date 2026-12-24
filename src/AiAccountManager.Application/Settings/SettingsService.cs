@@ -133,17 +133,57 @@ public sealed class SettingsService {
                 return false;
             }
 
-            ISettingsRepository.Snapshot currentSnapshot = settingsSnapshot;
-            return await PublishSettingsAsync(
-                settings,
-                () => SaveSnapshotCoreAsync(settings, currentSnapshot, cancellationToken),
-                "正在套用更新，暫時無法變更更新來源。",
-                cancellationToken
-            );
+            return await SaveLoadedCoreAsync(settings, settingsSnapshot, cancellationToken);
         } finally {
             gate.Release();
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    /// <summary>
+    /// 在鎖內以最新的設定套用變更並儲存，避免同時保存的呼叫端以舊值覆寫彼此的欄位。
+    /// </summary>
+    /// <param name="update">以目前設定產生新設定的函式。</param>
+    /// <param name="cancellationToken">取消儲存的權杖。</param>
+    /// <returns>若設定已儲存則為 <see langword="true" />；否則為 <see langword="false" />。</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="update" /> 為 <see langword="null" />。</exception>
+    public async Task<bool> UpdateAsync(Func<AppSettings, AppSettings> update, CancellationToken cancellationToken) {
+        ArgumentNullException.ThrowIfNull(update);
+
+        await gate.WaitAsync(cancellationToken);
+        try {
+            if (settingsSnapshot is null) {
+                await LoadSettingsCoreAsync(cancellationToken);
+            }
+
+            if (settingsSnapshot is null) {
+                return false;
+            }
+
+            AppSettings settings = update(settingsSnapshot.Settings);
+            if (!settings.IsValid(out string validationError)) {
+                SettingsError = validationError;
+                return false;
+            }
+
+            return await SaveLoadedCoreAsync(settings, settingsSnapshot, cancellationToken);
+        } finally {
+            gate.Release();
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private Task<bool> SaveLoadedCoreAsync(
+        AppSettings settings,
+        ISettingsRepository.Snapshot currentSnapshot,
+        CancellationToken cancellationToken
+    ) {
+        return PublishSettingsAsync(
+            settings,
+            () => SaveSnapshotCoreAsync(settings, currentSnapshot, cancellationToken),
+            "正在套用更新，暫時無法變更更新來源。",
+            cancellationToken
+        );
     }
 
     private async Task<ISettingsRepository.Snapshot?> SaveSnapshotCoreAsync(
@@ -152,7 +192,11 @@ public sealed class SettingsService {
         CancellationToken cancellationToken
     ) {
         string? previousStartup = null;
-        bool startupChanged = startupRegistration is not null && settings.StartWithWindows != currentSnapshot.Settings.StartWithWindows;
+        // Run 值的命令列帶有是否最小化的參數，只改該選項時也要重寫；未啟用開機啟動時沒有值可重寫。
+        bool startupChanged = startupRegistration is not null
+            && (settings.StartWithWindows != currentSnapshot.Settings.StartWithWindows
+                || (settings.StartWithWindows
+                    && settings.StartMinimizedWithWindows != currentSnapshot.Settings.StartMinimizedWithWindows));
         if (startupChanged) {
             try {
                 previousStartup = startupRegistration!.Read();
@@ -162,7 +206,7 @@ public sealed class SettingsService {
                 return null;
             }
             try {
-                startupRegistration.SetEnabled(settings.StartWithWindows);
+                startupRegistration.SetEnabled(settings.StartWithWindows, settings.StartMinimizedWithWindows);
             } catch (Exception) {
                 StartupError = "無法更新 Windows 開機啟動設定。";
                 RestoreStartupRegistration(previousStartup);
@@ -232,7 +276,8 @@ public sealed class SettingsService {
 
         /// <summary>設定啟動項是否啟用。</summary>
         /// <param name="enabled">是否啟用。</param>
-        void SetEnabled(bool enabled);
+        /// <param name="startMinimized">開機啟動時是否不顯示主視窗。</param>
+        void SetEnabled(bool enabled, bool startMinimized);
 
         /// <summary>回復先前的啟動值。</summary>
         /// <param name="value">先前的值；null 表示移除。</param>
@@ -275,10 +320,11 @@ public sealed class SettingsService {
         if (snapshot is null) {
             return false;
         }
+        settingsSnapshot = snapshot;
+        // 讀取端先讀版本號再讀設定。遞增是完整的記憶體屏障，放在指派之後，看到新版本號時必定看到新來源。
         if (feedChanged) {
             Interlocked.Increment(ref updateFeedVersion);
         }
-        settingsSnapshot = snapshot;
         publishedFeedUrl = snapshot.Settings.UpdateFeedUrl;
         hasPublishedFeed = true;
         SettingsError = null;

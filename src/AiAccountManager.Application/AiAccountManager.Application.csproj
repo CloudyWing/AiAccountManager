@@ -4,4 +4,8 @@
     <AssemblyName>CloudyWing.$(MSBuildProjectName)</AssemblyName>
     <RootNamespace>CloudyWing.$(MSBuildProjectName.Replace(" ", "_"))</RootNamespace>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CloudyWing.DesktopKit.Core" />
+  </ItemGroup>
 </Project>

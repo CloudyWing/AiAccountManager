@@ -3,7 +3,9 @@ using System.Text.Json;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Windows.Codex;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Codex;
@@ -32,6 +34,53 @@ public sealed class WindowsCodexDesktopAdapterTests {
     }
 
     [Test]
+    public async Task ProcessController_GetStatusAsync_EnumerationBlocks_ReturnsToCallerImmediatelyAsync() {
+        using ManualResetEventSlim release = new();
+        int enumerationThreadId = 0;
+        WindowsCodexDesktopProcessController controller = new(() => {
+            enumerationThreadId = Environment.CurrentManagedThreadId;
+            release.Wait(TimeSpan.FromSeconds(5));
+            return [];
+        });
+        int callerThreadId = Environment.CurrentManagedThreadId;
+
+        Task<CodexDesktopProcessStatus> read = controller.GetStatusAsync(CancellationToken.None);
+        bool completedWhileBlocked = read.IsCompleted;
+        release.Set();
+        CodexDesktopProcessStatus status = await read;
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(completedWhileBlocked, Is.False);
+            Assert.That(enumerationThreadId, Is.Not.EqualTo(callerThreadId));
+            Assert.That(status, Is.EqualTo(CodexDesktopProcessStatus.NotRunning));
+        }
+    }
+
+    [Test]
+    public async Task ProcessController_CloseGracefullyAsync_EnumerationBlocks_ReturnsToCallerImmediatelyAsync() {
+        using ManualResetEventSlim release = new();
+        int enumerationThreadId = 0;
+        WindowsCodexDesktopProcessController controller = new(() => {
+            enumerationThreadId = Environment.CurrentManagedThreadId;
+            release.Wait(TimeSpan.FromSeconds(5));
+            return [];
+        });
+        int callerThreadId = Environment.CurrentManagedThreadId;
+
+        Task<ICodexDesktopProcessController.CloseResult> close =
+            controller.CloseGracefullyAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+        bool completedWhileBlocked = close.IsCompleted;
+        release.Set();
+        ICodexDesktopProcessController.CloseResult result = await close;
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(completedWhileBlocked, Is.False);
+            Assert.That(enumerationThreadId, Is.Not.EqualTo(callerThreadId));
+            Assert.That(result.Closed, Is.True);
+        }
+    }
+
+    [Test]
     public void AuthStore_Parse_RejectsContentWithoutIdentity() {
         using TemporaryDirectory directory = new();
         WindowsCodexDesktopAuthStore store = new(new WindowsCodexLocalAuthIdentityReader(directory.Path));
@@ -44,8 +93,8 @@ public sealed class WindowsCodexDesktopAdapterTests {
     [Test]
     public async Task SnapshotRepository_RoundTripsSnapshotsAndJournalWithoutPlaintextOnDisk() {
         using TemporaryDirectory directory = new();
-        CurrentUserDataDirectory dataDirectory = new(directory.Path);
-        WindowsCodexDesktopSnapshotRepository repository = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(directory.Path);
+        WindowsCodexDesktopSnapshotRepository repository = new(dataDirectory, new AtomicFileStore(dataDirectory));
         Guid accountId = Guid.NewGuid();
         byte[] content = Encoding.UTF8.GetBytes(AuthJson("fixture-secret-account"));
 

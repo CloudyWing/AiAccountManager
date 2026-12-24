@@ -81,7 +81,8 @@ public sealed class LowQuotaNotificationEvaluator {
                 if (success) {
                     sent.Add(selected.Key);
                     dirty = true;
-                    await SaveAsync(cancellationToken);
+                    // 通知已顯示，紀錄須寫完，否則下次啟動會重複通知。
+                    await SaveAsync(CancellationToken.None);
                 }
             }
             return candidates.Select(candidate => {

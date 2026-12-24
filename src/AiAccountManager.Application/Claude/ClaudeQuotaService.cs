@@ -84,13 +84,7 @@ public sealed class ClaudeQuotaService {
 
         IClaudeQuotaRepository.Snapshot? snapshot = await quotaRepository
             .LoadAsync(profileId, cancellationToken);
-        ClaudeQuotaSnapshot.View view = snapshot?.View ?? new(
-            profileId,
-            null,
-            ClaudeQuotaSnapshot.RefreshStatus.Unknown,
-            null,
-            "尚未查詢此 Claude 帳號的額度。"
-        );
+        ClaudeQuotaSnapshot.View view = snapshot?.View ?? CreateUnqueriedView(profileId);
         if (view.Status == ClaudeQuotaSnapshot.RefreshStatus.Refreshing) {
             view = view with {
                 Status = view.Snapshot is null
@@ -141,6 +135,10 @@ public sealed class ClaudeQuotaService {
         IClaudeQuotaRepository.Snapshot? stored = await quotaRepository
             .LoadAsync(profileId, operationCancellationToken);
         ClaudeQuotaSnapshot? previousSnapshot = stored?.View.Snapshot;
+        // 協調器停止接受作業而取消時還原為這個 view，使取消不改變畫面。
+        ClaudeQuotaSnapshot.View restoreView = GetCurrentView(profileId)
+            ?? stored?.View
+            ?? CreateUnqueriedView(profileId);
         ClaudeQuotaSnapshot.View refreshing = new(
             profileId,
             previousSnapshot,
@@ -184,7 +182,9 @@ public sealed class ClaudeQuotaService {
                     ClaudeQuotaSnapshot.RefreshStatus.ReauthenticationRequired,
                     "此帳號的登入資料已遺失或失效，請用「新增帳號」重新登入此帳號。"
                 );
-                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
+                return await SaveResultAsync(
+                    result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken
+                );
             }
 
             IReadOnlyList<IClaudeDesktopProfileStore.TokenCandidate> tokenCandidates = profileStore
@@ -196,7 +196,9 @@ public sealed class ClaudeQuotaService {
                     ClaudeQuotaSnapshot.RefreshStatus.ReauthenticationRequired,
                     "登入已失效，請用「新增帳號」重新登入此帳號。"
                 );
-                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
+                return await SaveResultAsync(
+                    result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken
+                );
             }
 
             IClaudeDesktopProfileStore.TokenCandidate? verifiedToken = null;
@@ -261,7 +263,9 @@ public sealed class ClaudeQuotaService {
                         ? clock.UtcNow + retryAfter
                         : null
                 };
-                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
+                return await SaveResultAsync(
+                    result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken
+                );
             }
 
             IClaudeOAuthClient.UsageResult usageResult;
@@ -277,7 +281,9 @@ public sealed class ClaudeQuotaService {
                     previousSnapshot is null ? ClaudeQuotaSnapshot.RefreshStatus.Error : ClaudeQuotaSnapshot.RefreshStatus.Stale,
                     "目前無法查詢額度，顯示的是上次成功的結果。"
                 );
-                return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
+                return await SaveResultAsync(
+                    result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken
+                );
             }
 
             result = usageResult.Outcome switch {
@@ -302,6 +308,10 @@ public sealed class ClaudeQuotaService {
                     "目前無法查詢額度，顯示的是上次成功的結果。"
                 )
             };
+        } catch (OperationCanceledException) when (operationCancellationToken.IsCancellationRequested
+            && !cancellationToken.IsCancellationRequested) {
+            SetView(restoreView);
+            return restoreView;
         } catch (OperationCanceledException) when (operationCancellationToken.IsCancellationRequested) {
             result = CreateFailure(
                 profileId,
@@ -318,7 +328,9 @@ public sealed class ClaudeQuotaService {
             );
         }
 
-        return await SaveResultAsync(result, stored?.Sha256, operationCancellationToken);
+        return await SaveResultAsync(
+            result, stored?.Sha256, restoreView, operationCancellationToken, cancellationToken
+        );
     }
 
     private ClaudeQuotaSnapshot.View CreateParsedView(
@@ -373,7 +385,9 @@ public sealed class ClaudeQuotaService {
     private async Task<ClaudeQuotaSnapshot.View> SaveResultAsync(
         ClaudeQuotaSnapshot.View view,
         string? expectedSha256,
-        CancellationToken cancellationToken
+        ClaudeQuotaSnapshot.View restoreView,
+        CancellationToken cancellationToken,
+        CancellationToken callerCancellationToken
     ) {
         try {
             IClaudeQuotaRepository.SaveResult save = await quotaRepository
@@ -400,6 +414,9 @@ public sealed class ClaudeQuotaService {
                     Message = "無法保存額度查詢結果，顯示的是上次成功的結果。"
                 };
             }
+        } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested
+            && !callerCancellationToken.IsCancellationRequested) {
+            view = restoreView;
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             view = view with {
                 Status = view.Snapshot is null
@@ -418,6 +435,16 @@ public sealed class ClaudeQuotaService {
 
         SetView(view);
         return view;
+    }
+
+    private static ClaudeQuotaSnapshot.View CreateUnqueriedView(Guid profileId) {
+        return new(
+            profileId,
+            null,
+            ClaudeQuotaSnapshot.RefreshStatus.Unknown,
+            null,
+            "尚未查詢此 Claude 帳號的額度。"
+        );
     }
 
     private void SetView(ClaudeQuotaSnapshot.View view) {

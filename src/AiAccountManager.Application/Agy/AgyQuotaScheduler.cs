@@ -82,9 +82,8 @@ public sealed class AgyQuotaScheduler : IDisposable {
 
     private async Task ExecuteLoopAsync(CancellationToken stoppingToken) {
         try {
-            await RefreshAsync(stoppingToken);
-        } catch (OperationCanceledException) {
-            // 排程停止，或應用程式停止而取消作業時，結束迴圈。
+            await RefreshAsync(AgyRefreshTrigger.Scheduled, stoppingToken);
+        } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
             return;
         }
 
@@ -133,20 +132,29 @@ public sealed class AgyQuotaScheduler : IDisposable {
             }
 
             try {
-                await RefreshAsync(stoppingToken);
-            } catch (OperationCanceledException) {
+                await RefreshAsync(AgyRefreshTrigger.Scheduled, stoppingToken);
+            } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                 return;
             }
         }
     }
 
-    private async Task RefreshAsync(CancellationToken cancellationToken) {
+    /// <summary>
+    /// 重新整理 Antigravity 額度。查詢失敗時不擲出例外，結果由額度服務記錄。
+    /// </summary>
+    /// <remarks>
+    /// 可與排程同時呼叫，兩者的查詢由 <see cref="AgyQuotaService" /> 依序執行。
+    /// </remarks>
+    /// <param name="trigger">刷新的觸發來源。</param>
+    /// <param name="cancellationToken">取消重新整理的權杖。</param>
+    /// <exception cref="OperationCanceledException">呼叫端取消時。</exception>
+    public async Task RefreshAsync(AgyRefreshTrigger trigger, CancellationToken cancellationToken) {
         try {
-            _ = await quotaService.RefreshAsync(AgyRefreshTrigger.Scheduled, cancellationToken);
-        } catch (OperationCanceledException) {
+            _ = await quotaService.RefreshAsync(trigger, cancellationToken);
+        } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
         } catch (Exception) {
-            // 失敗狀態與退避由服務記錄，排程器只進入下一個間隔。
+            // 失敗狀態與退避由服務記錄；協調器停止接受作業而取消的本輪也在此結束。排程器只進入下一個間隔。
         }
     }
 

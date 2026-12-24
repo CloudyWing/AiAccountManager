@@ -1,6 +1,7 @@
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Definitions;
 using NUnit.Framework;
+using PackageSession = CloudyWing.DesktopKit.Testing.Desktop.DesktopAppSession;
 
 namespace CloudyWing.AiAccountManager.UiTests;
 
@@ -11,10 +12,10 @@ namespace CloudyWing.AiAccountManager.UiTests;
 [Category(UiTestCategory.Name)]
 [NonParallelizable]
 public sealed class NavigationTests {
-    private DesktopAppSession? session;
+    private PackageSession? session;
     private string? initialPageTitle;
 
-    private DesktopAppSession Session => session ?? throw new InvalidOperationException("Desktop 程式尚未啟動。");
+    private PackageSession Session => session ?? throw new InvalidOperationException("Desktop 程式尚未啟動。");
 
     [OneTimeSetUp]
     public void LaunchApplication() {
@@ -45,7 +46,7 @@ public sealed class NavigationTests {
     public void Launch_StoresDataInIsolatedRoot() {
         Assert.Multiple(() => {
             Assert.That(File.Exists(Session.MarkerPath), Is.True);
-            Assert.That(Directory.Exists(Path.Combine(Session.DataRoot, "webview2")), Is.True);
+            Assert.That(Directory.Exists(Path.Combine(Session.DataDirectory, "webview2")), Is.True);
         });
     }
 
@@ -53,6 +54,7 @@ public sealed class NavigationTests {
     [TestCase("Codex", "Codex 帳號")]
     [TestCase("Antigravity", "Antigravity 額度")]
     [TestCase("設定", "設定")]
+    [TestCase("關於", "關於")]
     [TestCase("儀表板", "儀表板")]
     public void NavMenu_OpensSelectedPage(string linkName, string expectedTitle) {
         AutomationElement link = Session.WaitForElement(linkName, ControlType.Hyperlink);
@@ -69,7 +71,7 @@ public sealed class NavigationTests {
 
         Assert.Multiple(() => {
             Assert.That(Session.WaitForElement("檢查更新", ControlType.Button), Is.Not.Null);
-            Assert.That(Session.WaitForElement("保存更新來源", ControlType.Button), Is.Not.Null);
+            Assert.That(Session.WaitForElement("軟體更新", ControlType.Text), Is.Not.Null);
         });
     }
 
@@ -78,5 +80,12 @@ public sealed class NavigationTests {
         AutomationElement toggle = Session.WaitForElement("開啟或關閉導覽", ControlType.Button);
 
         Assert.That(toggle.IsEnabled, Is.True);
+    }
+
+    [Test]
+    public void AppBar_ExposesThemeMenu() {
+        AutomationElement menu = Session.WaitForElement("主題：跟隨系統", ControlType.Button);
+
+        Assert.That(menu.IsEnabled, Is.True);
     }
 }

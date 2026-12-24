@@ -1703,6 +1703,131 @@ public sealed class ClaudeDesktopSwitchServiceTests {
         }
     }
 
+    [TestCase(ClaudeSwitchTransaction.Stage.Prepared, 0)]
+    [TestCase(ClaudeSwitchTransaction.Stage.DesktopClosed, 0)]
+    [TestCase(ClaudeSwitchTransaction.Stage.SourceCaptured, 0)]
+    [TestCase(ClaudeSwitchTransaction.Stage.TargetBackedUp, 0)]
+    [TestCase(ClaudeSwitchTransaction.Stage.HistoryPreparationStarted, 0)]
+    [TestCase(ClaudeSwitchTransaction.Stage.HistoryPrepared, 0)]
+    [TestCase(ClaudeSwitchTransaction.Stage.HistoryApplyStarted, 0)]
+    [TestCase(ClaudeSwitchTransaction.Stage.HistoryApplied, 0)]
+    [TestCase(ClaudeSwitchTransaction.Stage.TargetAuthApplyStarted, 0)]
+    [TestCase(ClaudeSwitchTransaction.Stage.TargetAuthApplied, 0)]
+    [TestCase(ClaudeSwitchTransaction.Stage.TargetLaunchStarted, 0)]
+    [TestCase(ClaudeSwitchTransaction.Stage.TargetLaunched, 1)]
+    public async Task SwitchAsync_SessionEndingCancelsAtStage_RestoresSourceWithoutRelaunchAsync(
+        ClaudeSwitchTransaction.Stage stage,
+        int expectedLaunchCount
+    ) {
+        SwitchFixture fixture = CreateFixture(includeHistory: true);
+        using CancellationTokenSource cancellation = new();
+        fixture.Repository.AfterSaveTransaction = saved => {
+            if (saved.CurrentStage == stage) {
+                fixture.SessionEnding.IsSessionEnding = true;
+                cancellation.Cancel();
+            }
+        };
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .SwitchAsync(preview, cancellation.Token);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(cancellation.IsCancellationRequested, Is.True);
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(fixture.Repository.Transaction!.CurrentStage, Is.EqualTo(ClaudeSwitchTransaction.Stage.RolledBack));
+            Assert.That(fixture.ProfileStore.CurrentSnapshot!.LastKnownAccountUuid, Is.EqualTo("account-a"));
+            Assert.That(fixture.HistoryStore!.GetIndex("account-b", "org-b"), Is.EqualTo(new[] { "old-b-session" }));
+            Assert.That(fixture.Process.LaunchCallCount, Is.EqualTo(expectedLaunchCount));
+        }
+    }
+
+    [Test]
+    public async Task SwitchAsync_SessionEndingBeforeTargetLaunch_DoesNotLaunchAndRestoresSourceAsync() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        fixture.Repository.AfterSaveTransaction = saved => {
+            if (saved.CurrentStage == ClaudeSwitchTransaction.Stage.TargetLaunchStarted) {
+                fixture.SessionEnding.IsSessionEnding = true;
+            }
+        };
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .SwitchAsync(preview, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(result.Transaction!.FailureCode, Is.EqualTo("operation_cancelled"));
+            Assert.That(fixture.ProfileStore.CurrentSnapshot!.LastKnownAccountUuid, Is.EqualTo("account-a"));
+            Assert.That(fixture.Process.LaunchCallCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task SwitchAsync_SessionEndingAndSourceUnverified_KeepsBackupForLaterRecoveryAsync() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        using CancellationTokenSource cancellation = new();
+        fixture.Repository.AfterSaveTransaction = saved => {
+            if (saved.CurrentStage == ClaudeSwitchTransaction.Stage.TargetAuthApplied) {
+                fixture.SessionEnding.IsSessionEnding = true;
+                fixture.OAuth.ThrowOnProfile.Add("token-a");
+                cancellation.Cancel();
+            }
+        };
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult interrupted = await fixture.Switches
+            .SwitchAsync(preview, cancellation.Token);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(interrupted.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.RecoveryRequired));
+            Assert.That(
+                fixture.Repository.Transaction!.CurrentStage,
+                Is.EqualTo(ClaudeSwitchTransaction.Stage.RecoveryRequired)
+            );
+            Assert.That(fixture.ProfileStore.Operations, Does.Not.Contain("commit-transaction"));
+            Assert.That(fixture.ProfileStore.CurrentSnapshot!.LastKnownAccountUuid, Is.EqualTo("account-a"));
+            Assert.That(fixture.Process.LaunchCallCount, Is.Zero);
+        }
+
+        fixture.Repository.AfterSaveTransaction = null;
+        fixture.OAuth.ThrowOnProfile.Remove("token-a");
+        fixture.SessionEnding.IsSessionEnding = false;
+        ClaudeDesktopSwitchService.SwitchResult recovered = await CreateSwitchService(fixture)
+            .RecoverPendingSwitchAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(recovered.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(recovered.Transaction!.CurrentStage, Is.EqualTo(ClaudeSwitchTransaction.Stage.RolledBack));
+            Assert.That(fixture.ProfileStore.Operations, Does.Contain("commit-transaction"));
+            Assert.That(fixture.Process.LaunchCallCount, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task SwitchAsync_OrdinaryCancellationAfterAuthApply_RelaunchesDesktopAsync() {
+        SwitchFixture fixture = CreateFixture(includeHistory: false);
+        using CancellationTokenSource cancellation = new();
+        fixture.Repository.AfterSaveTransaction = saved => {
+            if (saved.CurrentStage == ClaudeSwitchTransaction.Stage.TargetAuthApplied) {
+                cancellation.Cancel();
+            }
+        };
+        ClaudeDesktopSwitchService.SwitchPreview preview = await fixture.Switches
+            .PreviewSwitchAsync(fixture.ProfileB.ProfileId, CancellationToken.None);
+
+        ClaudeDesktopSwitchService.SwitchResult result = await fixture.Switches
+            .SwitchAsync(preview, cancellation.Token);
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(result.Outcome, Is.EqualTo(ClaudeDesktopSwitchService.SwitchOutcome.FailedRolledBack));
+            Assert.That(fixture.Process.LaunchCallCount, Is.EqualTo(1));
+        }
+    }
+
     private static ClaudeSwitchTransaction CreatePendingRecoveryTransaction(SwitchFixture fixture) {
         return new(
             Guid.NewGuid(), fixture.ProfileA.ProfileId, fixture.ProfileB.ProfileId,
@@ -1748,6 +1873,7 @@ public sealed class ClaudeDesktopSwitchServiceTests {
             historyService = new(historyStore);
         }
 
+        ClaudeTestSessionEndingState sessionEnding = new();
         ClaudeDesktopSwitchService switchService = new(
             repository,
             locator,
@@ -1757,7 +1883,8 @@ public sealed class ClaudeDesktopSwitchServiceTests {
             new ClaudeTestFingerprinter(),
             historyService,
             ClaudeTestData.CreateOperationGate(),
-            new ClaudeTestClock()
+            new ClaudeTestClock(),
+            sessionEnding
         );
         return new(
             profileA,
@@ -1772,7 +1899,8 @@ public sealed class ClaudeDesktopSwitchServiceTests {
             historyStore,
             switchService,
             transcriptAtTenTurns,
-            oldTargetTranscript
+            oldTargetTranscript,
+            sessionEnding
         );
     }
 
@@ -1799,7 +1927,8 @@ public sealed class ClaudeDesktopSwitchServiceTests {
             new ClaudeTestFingerprinter(),
             fixture.HistoryStore is null ? null : new ClaudeSessionHistorySyncService(fixture.HistoryStore),
             ClaudeTestData.CreateOperationGate(),
-            new ClaudeTestClock()
+            new ClaudeTestClock(),
+            fixture.SessionEnding
         );
     }
 
@@ -1833,6 +1962,7 @@ public sealed class ClaudeDesktopSwitchServiceTests {
         ClaudeTestHistoryStore? HistoryStore,
         ClaudeDesktopSwitchService Switches,
         byte[] TranscriptAtTenTurns,
-        byte[] OldTargetTranscript
+        byte[] OldTargetTranscript,
+        ClaudeTestSessionEndingState SessionEnding
     );
 }

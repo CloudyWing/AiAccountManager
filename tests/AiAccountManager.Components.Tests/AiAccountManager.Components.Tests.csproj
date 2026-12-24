@@ -14,9 +14,20 @@
 
   <ItemGroup>
     <PackageReference Include="bunit" />
+    <PackageReference Include="CloudyWing.DesktopKit.Testing.Components" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="NUnit" />
     <PackageReference Include="NUnit3TestAdapter" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\AiAccountManager.Tests\Updates\ControlledSettingsRepository.cs" Link="Shared\ControlledSettingsRepository.cs" />
+    <Compile Include="..\AiAccountManager.Tests\Updates\FakeUpdateEngine.cs" Link="Shared\FakeUpdateEngine.cs" />
+    <Compile Include="..\AiAccountManager.Tests\Updates\ManualTimeProvider.cs" Link="Shared\ManualTimeProvider.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="CloudyWing.DesktopKit.Testing.Components" />
   </ItemGroup>
 
   <ItemGroup>

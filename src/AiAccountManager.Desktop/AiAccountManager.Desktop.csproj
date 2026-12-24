@@ -2,13 +2,12 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <ApplicationIcon>Assets\ai-account-manager.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <UseWPF>true</UseWPF>
-    <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>CloudyWing.$(MSBuildProjectName)</AssemblyName>
     <AssemblyTitle>AI 帳號管理工具</AssemblyTitle>
     <RootNamespace>CloudyWing.AiAccountManager.Desktop</RootNamespace>
-    <StartupObject>CloudyWing.AiAccountManager.Desktop.Program</StartupObject>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <UseAppHost>true</UseAppHost>
@@ -16,12 +15,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Using Remove="System.Drawing" />
-    <Using Remove="System.Windows.Forms" />
-  </ItemGroup>
-
-  <ItemGroup>
     <Resource Include="Assets\ai-account-manager.ico" />
+    <EmbeddedResource Include="..\..\packaging\THIRD-PARTY-NOTICES.md" LogicalName="THIRD-PARTY-NOTICES.md" />
   </ItemGroup>
 
   <ItemGroup>
@@ -29,11 +24,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="CloudyWing.DesktopKit.Hosting" />
+    <PackageReference Include="CloudyWing.DesktopKit.Updates.MudBlazor" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Wpf" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="Microsoft.Web.WebView2" />
     <PackageReference Include="MudBlazor" />
-    <PackageReference Include="Velopack" />
   </ItemGroup>
 
   <ItemGroup>

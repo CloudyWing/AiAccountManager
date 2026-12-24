@@ -23,6 +23,11 @@ public sealed class WindowsCodexDesktopAuthStore : ICodexDesktopAuthStore {
         authFilePath = reader.AuthFilePath;
     }
 
+    /// <summary>
+    /// 取得讀寫的 `auth.json` 完整路徑。
+    /// </summary>
+    internal string AuthFilePath => authFilePath;
+
     /// <inheritdoc />
     public async Task<ICodexDesktopAuthStore.ReadResult> ReadAsync(CancellationToken cancellationToken) {
         (CodexLocalAuthReadResult result, byte[]? content) = await reader.ReadWithContentAsync(cancellationToken);

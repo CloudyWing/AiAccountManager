@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Windows.Claude;
 
@@ -13,13 +14,13 @@ public sealed class JsonClaudeQuotaRepository : IClaudeQuotaRepository {
     private const int MaximumSnapshotBytes = 1024 * 1024;
     private const int MaximumWindows = 32;
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
-    private readonly AtomicJsonFileStore fileStore;
+    private readonly AtomicFileStore fileStore;
 
     /// <summary>
     /// 建立 Claude 額度 JSON repository。
     /// </summary>
     /// <param name="fileStore">提供原子 JSON 寫入的檔案 store。</param>
-    public JsonClaudeQuotaRepository(AtomicJsonFileStore fileStore) {
+    public JsonClaudeQuotaRepository(AtomicFileStore fileStore) {
         this.fileStore = fileStore ?? throw new ArgumentNullException(nameof(fileStore));
     }
 
@@ -30,7 +31,7 @@ public sealed class JsonClaudeQuotaRepository : IClaudeQuotaRepository {
     ) {
         ValidateProfileId(profileId);
         string relativePath = GetRelativePath(profileId);
-        AtomicJsonFileStore.ReadResult file = await fileStore.ReadAsync(relativePath, cancellationToken);
+        FileReadResult file = await fileStore.ReadAsync(relativePath, cancellationToken);
         if (!file.Exists) {
             return null;
         }
@@ -47,7 +48,7 @@ public sealed class JsonClaudeQuotaRepository : IClaudeQuotaRepository {
             throw new InvalidDataException("Claude quota snapshot content or schema is invalid.");
         }
 
-        return new IClaudeQuotaRepository.Snapshot(document.View, file.Sha256);
+        return new IClaudeQuotaRepository.Snapshot(document.View, file.Sha256!);
     }
 
     /// <inheritdoc />
@@ -68,20 +69,20 @@ public sealed class JsonClaudeQuotaRepository : IClaudeQuotaRepository {
 
         string relativePath = GetRelativePath(view.ProfileId);
         byte[] content = JsonSerializer.SerializeToUtf8Bytes(new QuotaDocument(1, view), JsonOptions);
-        AtomicJsonFileStore.WriteResult write = await fileStore.WriteAsync(
+        AtomicWriteResult write = await fileStore.SaveExpectedAsync(
             relativePath,
             expectedSha256,
             content,
             IsValidDocument,
             cancellationToken
         );
-        if (!write.Saved) {
+        if (write.Status != AtomicWriteStatus.Saved) {
             return new IClaudeQuotaRepository.SaveResult(false, null, true);
         }
 
         return new IClaudeQuotaRepository.SaveResult(
             true,
-            new IClaudeQuotaRepository.Snapshot(view, write.Sha256),
+            new IClaudeQuotaRepository.Snapshot(view, write.Sha256!),
             false
         );
     }

@@ -97,6 +97,11 @@ public sealed class WindowsCodexLocalAuthFileChangeNotifier : ICodexLocalAuthFil
         MonitoringAvailabilityChanged = null;
     }
 
+    /// <summary>
+    /// 取得監看的使用者資料夾。
+    /// </summary>
+    internal string UserProfilePath => userProfilePath;
+
     private bool TryCreateWatcherLocked() {
         DisposeWatcherLocked();
         if (string.IsNullOrWhiteSpace(userProfilePath)) {

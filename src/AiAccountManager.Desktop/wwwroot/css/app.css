@@ -11,22 +11,6 @@ body {
   font-family: Roboto, "Microsoft JhengHei UI", "Microsoft JhengHei", Helvetica, Arial, sans-serif;
 }
 
-.app-layout {
-  min-height: 100vh;
-}
-
-.app-title {
-  margin-inline-start: 0.5rem;
-}
-
-.main-content {
-  min-height: 100vh;
-}
-
-.page-container {
-  padding-block: 1.5rem;
-}
-
 .page-stack {
   width: 100%;
 }
@@ -41,27 +25,27 @@ body {
   align-content: start;
 }
 
-.navigation-menu {
-  padding: 0.5rem;
-}
-
-.app-theme-light,
-.app-theme-dark {
+.dk-theme-light,
+.dk-theme-dark {
   --aam-brand-claude: #d97757;
   --aam-brand-agy: #4285F4;
   --aam-brand-codex-bg: #ffffff;
   --aam-brand-codex-fg: #000000;
-  --aam-nav-icon: #64748b;
 }
 
-.app-theme-dark {
+.dk-theme-dark {
   --aam-brand-codex-bg: #000000;
   --aam-brand-codex-fg: #ffffff;
-  --aam-nav-icon: #94a3b8;
 }
 
-.navigation-menu {
-  --mud-palette-drawer-icon: var(--aam-nav-icon);
+/* 套件樣式會替原生連結加上主色、底線與外開圖示；帳號頁的「原文」連結維持跟隨內文的外觀。 */
+.page-stack a[target="_blank"]:not([class*="mud-"]) {
+  color: inherit;
+  text-decoration: none;
+}
+
+.page-stack a[target="_blank"]:not([class*="mud-"])::after {
+  content: none;
 }
 
 .mud-button-root,
@@ -490,6 +474,7 @@ body {
 
 .codex-remove-account-dialog .mud-dialog-content,
 .claude-remove-account-dialog .mud-dialog-content {
+  overflow-wrap: anywhere;
   max-height: 60vh;
   overflow-y: auto;
 }

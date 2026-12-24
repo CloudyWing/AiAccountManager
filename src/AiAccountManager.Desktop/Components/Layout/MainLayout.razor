@@ -1,27 +1,29 @@
+@using CloudyWing.DesktopKit.Core
 @inherits LayoutComponentBase
 
-<MudLayout Class="app-layout">
-    <MudAppBar Elevation="0" Color="Color.Default">
-        <MudIconButton Icon="@Icons.Material.Filled.Menu"
-                       Color="Color.Inherit"
-                       aria-label="開啟或關閉導覽"
-                       OnClick="ToggleDrawer" />
-        <MudText Typo="Typo.h6" Class="app-title">@AppIdentity.DisplayName</MudText>
-    </MudAppBar>
-    <MudDrawer @bind-Open="drawerOpen" ClipMode="DrawerClipMode.Always" Elevation="1" Variant="DrawerVariant.Responsive">
-        <NavMenu />
-    </MudDrawer>
-    <MudMainContent Class="main-content">
-        <MudContainer MaxWidth="MaxWidth.Large" Class="page-container">
-            @Body
-        </MudContainer>
-    </MudMainContent>
-</MudLayout>
+<AppLayout Title="@AppIdentity.DisplayName"
+           NavItems="@NavItems"
+           ShowBusyIndicator="false"
+           ShowThemeMenu="true"
+           Version="@Version"
+           AboutHref="/about"
+           WrapInErrorBoundary="true">
+    <UpdateIndicator>
+        <UpdateReadyIndicator Href="/settings" ShowWhenAvailable="true" />
+    </UpdateIndicator>
+    <ChildContent>
+        @Body
+    </ChildContent>
+</AppLayout>
 
 @code {
-    private bool drawerOpen = true;
-
-    private void ToggleDrawer() {
-        drawerOpen = !drawerOpen;
-    }
+    private static readonly string Version = ApplicationVersion.FromAssembly(typeof(App).Assembly);
+    private static readonly IReadOnlyList<AppNavItem> NavItems = [
+        new() { Text = "儀表板", Href = "/", Icon = Icons.Material.Filled.Dashboard, Match = NavLinkMatch.All },
+        new() { Text = "Claude", Href = "/claude", Icon = Icons.Material.Filled.Flare, Match = NavLinkMatch.All },
+        new() { Text = "Codex", Href = "/codex", Icon = Icons.Material.Filled.Hive, Match = NavLinkMatch.All },
+        new() { Text = "Antigravity", Href = "/agy", Icon = Icons.Material.Filled.AutoAwesome, Match = NavLinkMatch.All },
+        new() { Text = "設定", Href = "/settings", Icon = Icons.Material.Filled.Settings, Match = NavLinkMatch.All },
+        new() { Text = "關於", Href = "/about", Icon = Icons.Material.Filled.Info, Match = NavLinkMatch.All }
+    ];
 }

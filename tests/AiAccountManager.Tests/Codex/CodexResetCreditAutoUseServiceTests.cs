@@ -4,7 +4,9 @@ using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Application.Notifications;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Windows.Codex;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Codex;
@@ -137,7 +139,7 @@ public sealed class CodexResetCreditAutoUseServiceTests {
     public async Task JsonRepositoryPreservesPendingAndDeduplicatesAfterReopening() {
         string root = Path.Combine(Path.GetTempPath(), "AiAccountManager.Tests", Guid.NewGuid().ToString("N"));
         try {
-            AtomicJsonFileStore store = new(new CurrentUserDataDirectory(root));
+            AtomicFileStore store = new(WindowsServiceCollectionExtensions.CreateDataDirectory(root));
             JsonCodexResetCreditAttemptRepository first = new(store);
             CodexResetCreditAttempt attempt = new(Guid.NewGuid(), "credit-1", DateTimeOffset.UtcNow, Guid.NewGuid().ToString(), "pending");
             Assert.That(await first.TryBeginAsync(attempt, CancellationToken.None), Is.True);

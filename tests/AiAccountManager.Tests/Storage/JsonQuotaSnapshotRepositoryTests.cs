@@ -1,7 +1,9 @@
 using System.IO;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Codex;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Storage;
@@ -18,7 +20,7 @@ public sealed class JsonQuotaSnapshotRepositoryTests {
     [SetUp]
     public void SetUp() {
         rootPath = Path.Combine(Path.GetTempPath(), "quota-repository-tests-" + Guid.NewGuid().ToString("N"));
-        repository = new JsonQuotaSnapshotRepository(new AtomicJsonFileStore(new CurrentUserDataDirectory(rootPath)));
+        repository = new JsonQuotaSnapshotRepository(new AtomicFileStore(WindowsServiceCollectionExtensions.CreateDataDirectory(rootPath)));
     }
 
     [TearDown]

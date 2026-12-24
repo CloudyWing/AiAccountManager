@@ -4,6 +4,7 @@ using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Security;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Claude;
@@ -121,8 +122,12 @@ internal static class ClaudeTestData {
     }
 
     public static ClaudeOperationGate CreateOperationGate() {
-        return new(new ExclusiveOperationCoordinator());
+        return new(new BusyCoordinator());
     }
+}
+
+internal sealed class ClaudeTestSessionEndingState : ISessionEndingState {
+    public bool IsSessionEnding { get; set; }
 }
 
 internal sealed class ClaudeTestClock : IClock {
@@ -176,6 +181,8 @@ internal sealed class ClaudeTestAccountRepository : IClaudeAccountRepository {
     public bool ThrowOnCommittedTransactionSave { get; set; }
 
     public bool ThrowOnRolledBackTransactionSave { get; set; }
+
+    public Action<ClaudeSwitchTransaction>? AfterSaveTransaction { get; set; }
 
     public Func<CancellationToken, Task>? BeforeSaveProfileAsync { get; set; }
 
@@ -314,6 +321,7 @@ internal sealed class ClaudeTestAccountRepository : IClaudeAccountRepository {
 
         SaveTransactionCallCount++;
         Transaction = transaction;
+        AfterSaveTransaction?.Invoke(transaction);
         return Task.CompletedTask;
     }
 
@@ -784,6 +792,8 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
 
     public Action? OnClose { get; set; }
 
+    public Func<CancellationToken, Task>? CloseGate { get; set; }
+
     public Action? OnLaunch { get; set; }
 
     public List<string> Operations { get; } = [];
@@ -819,7 +829,7 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
         return Task.FromResult(Status);
     }
 
-    public Task<bool> CloseGracefullyAsync(
+    public async Task<bool> CloseGracefullyAsync(
         IClaudeDesktopInstallationLocator.Installation installation,
         TimeSpan timeout,
         CancellationToken cancellationToken
@@ -828,12 +838,16 @@ internal sealed class ClaudeTestProcessController : IClaudeDesktopProcessControl
         CloseCallCount++;
         Operations.Add("close");
         OnClose?.Invoke();
+        if (CloseGate is not null) {
+            await CloseGate(cancellationToken);
+        }
+
         bool closeResult = closeResultSequence.TryDequeue(out bool result) ? result : CloseResult;
         if (closeResult) {
             Status = IClaudeDesktopProcessController.ProcessStatus.NotRunning;
         }
 
-        return Task.FromResult(closeResult);
+        return closeResult;
     }
 
     public Task LaunchAsync(

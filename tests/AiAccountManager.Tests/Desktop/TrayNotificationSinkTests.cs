@@ -1,19 +1,29 @@
 using CloudyWing.AiAccountManager.Application.Notifications;
 using CloudyWing.AiAccountManager.Desktop;
+using CloudyWing.AiAccountManager.Tests.Updates;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Desktop;
 
 [TestFixture]
 public sealed class TrayNotificationSinkTests {
+    private static readonly TimeSpan DisplayDuration = TimeSpan.FromSeconds(6);
+
+    private ManualTimeProvider time = null!;
+
+    [SetUp]
+    public void SetUp() => time = new ManualTimeProvider();
+
     [Test]
     public async Task SendAsync_ReplacementBalloon_ActivatesLatestProvider() {
         FakeTray tray = new();
-        using TrayNotificationSink sink = new(tray);
+        using TrayNotificationSink sink = new(new TrayNotificationQueue(tray, time));
         string? activated = null;
         sink.Activated += provider => activated = provider;
 
         await sink.SendAsync(new("one", "message", "test", "claude"), CancellationToken.None);
+        time.Advance(DisplayDuration);
         await sink.SendAsync(new("two", "message", "test", "codex"), CancellationToken.None);
         tray.Click();
 
@@ -23,7 +33,7 @@ public sealed class TrayNotificationSinkTests {
     [Test]
     public async Task SendAsync_AgyProvider_ShowsBalloonAndClickActivatesAgy() {
         FakeTray tray = new();
-        using TrayNotificationSink sink = new(tray);
+        using TrayNotificationSink sink = new(new TrayNotificationQueue(tray, time));
         string? activated = null;
         sink.Activated += provider => activated = provider;
 
@@ -40,7 +50,7 @@ public sealed class TrayNotificationSinkTests {
     [Test]
     public async Task SendAsync_AgyNonActivatable_ShowsBalloonButClickDoesNotActivate() {
         FakeTray tray = new();
-        using TrayNotificationSink sink = new(tray);
+        using TrayNotificationSink sink = new(new TrayNotificationQueue(tray, time));
         string? activated = null;
         sink.Activated += provider => activated = provider;
 
@@ -56,7 +66,7 @@ public sealed class TrayNotificationSinkTests {
     [Test]
     public async Task SendAsync_UnknownProvider_DoesNotShowBalloon() {
         FakeTray tray = new();
-        using TrayNotificationSink sink = new(tray);
+        using TrayNotificationSink sink = new(new TrayNotificationQueue(tray, time));
 
         bool sent = await sink.SendAsync(new NotificationRequest("title", "message", "test", "other"), CancellationToken.None);
 
@@ -67,7 +77,7 @@ public sealed class TrayNotificationSinkTests {
     [Test]
     public async Task SendAsync_NonActivatableRequest_ShowsBalloonButClickDoesNotActivate() {
         FakeTray tray = new();
-        using TrayNotificationSink sink = new(tray);
+        using TrayNotificationSink sink = new(new TrayNotificationQueue(tray, time));
         string? activated = null;
         sink.Activated += provider => activated = provider;
 
@@ -84,11 +94,12 @@ public sealed class TrayNotificationSinkTests {
     [Test]
     public async Task SendAsync_NonActivatableAfterActivatable_ClickDoesNotActivate() {
         FakeTray tray = new();
-        using TrayNotificationSink sink = new(tray);
+        using TrayNotificationSink sink = new(new TrayNotificationQueue(tray, time));
         string? activated = null;
         sink.Activated += provider => activated = provider;
 
         await sink.SendAsync(new("one", "message", "test", "claude"), CancellationToken.None);
+        time.Advance(DisplayDuration);
         await sink.SendAsync(new("two", "message", "test", "codex", false), CancellationToken.None);
         tray.Click();
 
@@ -98,11 +109,12 @@ public sealed class TrayNotificationSinkTests {
     [Test]
     public async Task SendAsync_ActivatableAfterNonActivatable_ClickActivatesLatestProvider() {
         FakeTray tray = new();
-        using TrayNotificationSink sink = new(tray);
+        using TrayNotificationSink sink = new(new TrayNotificationQueue(tray, time));
         string? activated = null;
         sink.Activated += provider => activated = provider;
 
         await sink.SendAsync(new("one", "message", "test", "codex", false), CancellationToken.None);
+        time.Advance(DisplayDuration);
         await sink.SendAsync(new("two", "message", "test", "claude"), CancellationToken.None);
         tray.Click();
 
@@ -112,7 +124,7 @@ public sealed class TrayNotificationSinkTests {
     [Test]
     public async Task SendAsync_NonActivatableUnknownProvider_StillRejected() {
         FakeTray tray = new();
-        using TrayNotificationSink sink = new(tray);
+        using TrayNotificationSink sink = new(new TrayNotificationQueue(tray, time));
 
         bool sent = await sink.SendAsync(new("title", "message", "test", "other", false), CancellationToken.None);
 
@@ -122,14 +134,19 @@ public sealed class TrayNotificationSinkTests {
         }
     }
 
-    private sealed class FakeTray : ITrayService {
-        public event EventHandler? OpenRequested { add { } remove { } }
-        public event EventHandler? ExitRequested { add { } remove { } }
-        public event EventHandler? BalloonClicked;
+    private sealed class FakeTray : IUserNotificationService {
+        private string? data;
+
+        public event EventHandler<UserNotificationClickedEventArgs>? Clicked;
+
         public int SentCount { get; private set; }
-        public void SetVisible(bool visible) { }
-        public void ShowBalloon(string title, string message) => SentCount++;
-        public void Dispose() { }
-        public void Click() => BalloonClicked?.Invoke(this, EventArgs.Empty);
+
+        public bool TryShow(UserNotification notification) {
+            data = notification.Data;
+            SentCount++;
+            return true;
+        }
+
+        public void Click() => Clicked?.Invoke(this, new UserNotificationClickedEventArgs(data));
     }
 }

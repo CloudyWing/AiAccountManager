@@ -100,6 +100,11 @@ public sealed class WindowsClaudeSessionHistoryStore : IClaudeSessionHistoryStor
         this.beforePreparationIntentPublished = beforePreparationIntentPublished;
     }
 
+    /// <summary>
+    /// 取得讀寫對話歷史的使用者資料夾。
+    /// </summary>
+    internal string UserProfilePath => userProfilePath;
+
     /// <inheritdoc />
     public Task<IClaudeSessionHistoryStore.ValidationResult> ValidateAccountAsync(
         IClaudeDesktopInstallationLocator.Installation installation,

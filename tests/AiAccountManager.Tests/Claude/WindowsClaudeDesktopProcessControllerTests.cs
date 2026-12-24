@@ -515,6 +515,63 @@ public sealed class WindowsClaudeDesktopProcessControllerTests {
         Assert.That(status, Is.Not.EqualTo(IClaudeDesktopProcessController.ProcessStatus.Unknown));
     }
 
+    [Test]
+    public async Task CloseGracefullyAsync_CloseRequestBlocks_ReturnsToCallerImmediatelyAsync() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        using ManualResetEventSlim release = new();
+        FakeProcessHandle process = new(101, ProcessStart);
+        int requestThreadId = 0;
+        process.OnClose = () => {
+            requestThreadId = Environment.CurrentManagedThreadId;
+            release.Wait(TimeSpan.FromSeconds(5));
+            process.HasExitedValue = true;
+        };
+        SequenceProcessEnumerator enumerator = new(call => call == 1 ? Result(process) : Result());
+        WindowsClaudeDesktopProcessController controller = new(enumerator, TimeSpan.FromMilliseconds(2));
+        int callerThreadId = Environment.CurrentManagedThreadId;
+
+        Task<bool> close = controller.CloseGracefullyAsync(
+            ValidInstallation(workspace),
+            TimeSpan.FromSeconds(30),
+            CancellationToken.None
+        );
+        bool completedWhileBlocked = close.IsCompleted;
+        release.Set();
+        bool closed = await close;
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(completedWhileBlocked, Is.False);
+            Assert.That(requestThreadId, Is.Not.EqualTo(callerThreadId));
+            Assert.That(closed, Is.True);
+        }
+    }
+
+    [Test]
+    public async Task GetStatusAsync_EnumerationBlocks_ReturnsToCallerImmediatelyAsync() {
+        using WindowsClaudeTestWorkspace workspace = new();
+        using ManualResetEventSlim release = new();
+        int enumerationThreadId = 0;
+        SequenceProcessEnumerator enumerator = new(_ => {
+            enumerationThreadId = Environment.CurrentManagedThreadId;
+            release.Wait(TimeSpan.FromSeconds(5));
+            return Result();
+        });
+        WindowsClaudeDesktopProcessController controller = new(enumerator, TimeSpan.FromMilliseconds(2));
+        int callerThreadId = Environment.CurrentManagedThreadId;
+
+        Task<IClaudeDesktopProcessController.ProcessStatus> read =
+            controller.GetStatusAsync(ValidInstallation(workspace), CancellationToken.None);
+        bool completedWhileBlocked = read.IsCompleted;
+        release.Set();
+        IClaudeDesktopProcessController.ProcessStatus status = await read;
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(completedWhileBlocked, Is.False);
+            Assert.That(enumerationThreadId, Is.Not.EqualTo(callerThreadId));
+            Assert.That(status, Is.EqualTo(IClaudeDesktopProcessController.ProcessStatus.NotRunning));
+        }
+    }
+
     private static WindowsClaudeDesktopProcessController CreateStallingController(
         ManualResetEventSlim stall,
         PendingLaunchTracker tracker

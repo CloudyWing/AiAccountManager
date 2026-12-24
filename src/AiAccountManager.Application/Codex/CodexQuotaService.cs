@@ -8,6 +8,7 @@ using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Security;
 using CloudyWing.AiAccountManager.Application.Settings;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Application.Codex;
 
@@ -23,7 +24,7 @@ public sealed class CodexQuotaService {
     private readonly QuotaResponseParser parser;
     private readonly IIdentityFingerprinter identityFingerprinter;
     private readonly IClock clock;
-    private readonly ExclusiveOperationCoordinator operationCoordinator;
+    private readonly IBusyCoordinator operationCoordinator;
     private readonly Lock flightSync = new();
     private readonly Dictionary<Guid, RefreshFlight> flights = [];
     private readonly HashSet<Guid> redeemingAccounts = [];
@@ -47,7 +48,7 @@ public sealed class CodexQuotaService {
         QuotaResponseParser parser,
         IIdentityFingerprinter identityFingerprinter,
         IClock clock,
-        ExclusiveOperationCoordinator operationCoordinator
+        IBusyCoordinator operationCoordinator
     ) {
         this.catalogRepository = catalogRepository;
         this.snapshotRepository = snapshotRepository;
@@ -98,7 +99,7 @@ public sealed class CodexQuotaService {
         try {
             string outcome;
             await using (IOperationLease lease = await operationCoordinator
-                .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken)) {
+                .BeginAccountOperationAsync(accountId, cancellationToken)) {
                 using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.CancellationToken);
                 CancellationToken token = linked.Token;
                 IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(token);
@@ -326,7 +327,7 @@ public sealed class CodexQuotaService {
 
     private async Task<QuotaSnapshotView> RefreshCoreAsync(Guid accountId, CancellationToken cancellationToken, bool afterReset = false) {
         await using IOperationLease operationLease = await operationCoordinator
-            .EnterProfileOrQuotaOperationAsync(accountId, cancellationToken);
+            .BeginAccountOperationAsync(accountId, cancellationToken);
         using CancellationTokenSource operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             operationLease.CancellationToken

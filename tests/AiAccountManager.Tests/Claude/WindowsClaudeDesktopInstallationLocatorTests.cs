@@ -379,6 +379,40 @@ public sealed class WindowsClaudeDesktopInstallationLocatorTests {
         Assert.That(isCli, Is.EqualTo(expected));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Resolve_SlowScan_DoesNotOccupyCallerThreadAsync(bool bound) {
+        FakeProbe probe = new();
+        probe.AddProcess(101);
+        WindowsClaudeDesktopInstallationLocator locator = CreateLocator(probe);
+        ClaudeDesktopRootBinding.Observation source =
+            (await locator.ObserveRunningAsync(CancellationToken.None)).Observation!;
+        using ManualResetEventSlim release = new();
+        probe.BeforeOpenCandidates = () => release.Wait(TimeSpan.FromSeconds(2));
+
+        Task<IClaudeDesktopInstallationLocator.LocateResult> pending = bound
+            ? locator.ResolveBoundAsync(new ClaudeDesktopRootBinding(source, Digest), CancellationToken.None)
+            : locator.ResolveObservationAfterStopAsync(source, CancellationToken.None);
+        bool completedWhileScanning = pending.IsCompleted;
+        release.Set();
+        IClaudeDesktopInstallationLocator.LocateResult result = await pending;
+
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(completedWhileScanning, Is.False);
+            Assert.That(result.Status, Is.EqualTo(IClaudeDesktopInstallationLocator.LocateStatus.Found), result.FailureCode);
+        }
+    }
+
+    [Test]
+    public void ResolveBound_NullBinding_ThrowsBeforeReturningTask() {
+        WindowsClaudeDesktopInstallationLocator locator = CreateLocator(new FakeProbe());
+
+        Assert.That(
+            () => { _ = locator.ResolveBoundAsync(null!, CancellationToken.None); },
+            Throws.ArgumentNullException
+        );
+    }
+
     private static WindowsClaudeDesktopInstallationLocator CreateLocator(
         FakeProbe probe,
         FakeController? controller = null,
@@ -438,6 +472,8 @@ public sealed class WindowsClaudeDesktopInstallationLocatorTests {
 
         public int ProcessDisposeCount { get; private set; }
 
+        public Action? BeforeOpenCandidates { get; set; }
+
         public void AddProcess(int id, string sid = Sid, string family = PackageFamilyName) {
             DateTime start = Started.AddSeconds(id);
             Observed.Add(new ClaudeDesktopRootBinding.ObservedProcess(id, new DateTimeOffset(start)));
@@ -456,6 +492,7 @@ public sealed class WindowsClaudeDesktopInstallationLocatorTests {
 
         public IClaudeDesktopRootProbe.RootScan OpenCandidates(CancellationToken cancellationToken) {
             cancellationToken.ThrowIfCancellationRequested();
+            BeforeOpenCandidates?.Invoke();
             return new IClaudeDesktopRootProbe.RootScan(IsScanComplete, IsAmbiguous, [new Candidate(this)]);
         }
 

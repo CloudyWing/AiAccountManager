@@ -1,7 +1,7 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Globalization;
 using System.Text.Json;
 using System.Threading.Channels;
 using CloudyWing.AiAccountManager.Application.Accounts;
@@ -10,7 +10,9 @@ using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Security;
 using CloudyWing.AiAccountManager.Application.Settings;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Codex;
@@ -579,8 +581,8 @@ public sealed class CodexQuotaServiceTests {
         string dataRoot = Path.Combine(Path.GetTempPath(), "AiAccountManager.Tests", Guid.NewGuid().ToString("N"));
 
         try {
-            CurrentUserDataDirectory dataDirectory = new(dataRoot);
-            AtomicJsonFileStore fileStore = new(dataDirectory);
+            UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(dataRoot);
+            AtomicFileStore fileStore = new(dataDirectory);
             JsonQuotaSnapshotRepository snapshotRepository = new(fileStore);
             string quotaDirectory = Path.Combine(dataRoot, "quota");
             Directory.CreateDirectory(quotaDirectory);
@@ -596,7 +598,7 @@ public sealed class CodexQuotaServiceTests {
                 new QuotaResponseParser(),
                 context.Fingerprinter,
                 context.Clock,
-                new ExclusiveOperationCoordinator()
+                new BusyCoordinator()
             );
 
             QuotaSnapshotView view = await service.GetViewAsync(context.Account.AccountId, CancellationToken.None);
@@ -719,7 +721,7 @@ internal sealed class QuotaTestContext {
             new QuotaResponseParser(),
             Fingerprinter,
             Clock,
-            new ExclusiveOperationCoordinator()
+            new BusyCoordinator()
         );
     }
 

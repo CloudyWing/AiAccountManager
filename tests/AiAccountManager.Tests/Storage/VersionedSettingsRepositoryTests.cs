@@ -2,7 +2,10 @@ using System.Text.Json;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Codex;
 using CloudyWing.AiAccountManager.Application.Settings;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
+using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Storage;
@@ -24,9 +27,10 @@ public sealed class VersionedSettingsRepositoryTests {
     [SetUp]
     public void SetUp() {
         dataRoot = Path.Combine(Path.GetTempPath(), "AiAccountManager.Tests", Guid.NewGuid().ToString("N"));
-        CurrentUserDataDirectory directory = new(DataRoot);
-        repository = new JsonSettingsRepository(new AtomicJsonFileStore(directory));
-        catalogRepository = new JsonAccountCatalogRepository(new AtomicJsonFileStore(directory));
+        UserDataDirectory directory = WindowsServiceCollectionExtensions.CreateDataDirectory(DataRoot);
+        directory.EnsureCreated();
+        repository = new JsonSettingsRepository(new AtomicFileStore(directory), NullLogger<JsonSettingsStore<AppSettings>>.Instance);
+        catalogRepository = new JsonAccountCatalogRepository(new AtomicFileStore(directory));
     }
 
     [TearDown]
@@ -120,6 +124,76 @@ public sealed class VersionedSettingsRepositoryTests {
 
         await Assert.ThrowsAsync<InvalidDataException>(async () => await Repository.LoadAsync(CancellationToken.None));
         Assert.That(await File.ReadAllBytesAsync(path), Is.EqualTo(unknown));
+    }
+
+    [Test]
+    public async Task LoadAsync_CompleteVersion060File_KeepsStoredValues() {
+        string path = Path.Combine(DataRoot, "settings.json");
+        await File.WriteAllTextAsync(path, """
+            {
+              "schemaVersion": 1,
+              "quotaRefreshIntervalMinutes": 15,
+              "updateFeedUrl": "https://updates.example.test/feed",
+              "themeMode": "Light",
+              "minimizeToTray": true,
+              "startWithWindows": true,
+              "lowQuotaNotificationsEnabled": false,
+              "lowQuotaThresholdPercent": 35,
+              "isCodexResetNewsEnabled": false,
+              "autoUseResetCredits": true,
+              "autoUseResetCreditsMinutes": 45
+            }
+            """);
+        byte[] before = await File.ReadAllBytesAsync(path);
+
+        ISettingsRepository.Snapshot snapshot = await Repository.LoadAsync(CancellationToken.None);
+
+        AppSettings expected = new(
+            1, 15, "https://updates.example.test/feed", AppThemeMode.Light, true, true, false, 35, false, true, 45
+        );
+        Assert.That(snapshot.Settings, Is.EqualTo(expected));
+        Assert.That(await File.ReadAllBytesAsync(path), Is.EqualTo(before));
+    }
+
+    [Test]
+    public async Task LoadAsync_Version060FileWithoutStartMinimized_DefaultsToTrueAndKeepsOtherValues() {
+        await File.WriteAllTextAsync(Path.Combine(DataRoot, "settings.json"), """
+            {
+              "schemaVersion": 1,
+              "quotaRefreshIntervalMinutes": 15,
+              "updateFeedUrl": null,
+              "minimizeToTray": true,
+              "startWithWindows": true
+            }
+            """);
+
+        ISettingsRepository.Snapshot snapshot = await Repository.LoadAsync(CancellationToken.None);
+
+        AppSettings expected = AppSettings.Defaults with {
+            QuotaRefreshIntervalMinutes = 15,
+            MinimizeToTray = true,
+            StartWithWindows = true,
+            StartMinimizedWithWindows = true
+        };
+        Assert.That(snapshot.Settings, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task LoadAsync_MissingFile_PersistsSchemaVersion() {
+        await Repository.LoadAsync(CancellationToken.None);
+
+        using JsonDocument document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(DataRoot, "settings.json")));
+        Assert.That(document.RootElement.GetProperty("schemaVersion").GetInt32(), Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task LoadAsync_MissingSchemaVersion_ThrowsAndPreservesFile() {
+        string path = Path.Combine(DataRoot, "settings.json");
+        byte[] unversioned = "{\"quotaRefreshIntervalMinutes\":5,\"updateFeedUrl\":null}"u8.ToArray();
+        await File.WriteAllBytesAsync(path, unversioned);
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await Repository.LoadAsync(CancellationToken.None));
+        Assert.That(await File.ReadAllBytesAsync(path), Is.EqualTo(unversioned));
     }
 
     [Test]

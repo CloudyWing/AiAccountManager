@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Codex;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Windows.Storage;
 
@@ -10,13 +11,13 @@ namespace CloudyWing.AiAccountManager.Windows.Storage;
 /// </summary>
 public sealed class JsonQuotaSnapshotRepository : IQuotaSnapshotRepository {
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
-    private readonly AtomicJsonFileStore fileStore;
+    private readonly AtomicFileStore fileStore;
 
     /// <summary>
     /// 初始化額度快照儲存庫。
     /// </summary>
     /// <param name="fileStore">原子檔案儲存體。</param>
-    public JsonQuotaSnapshotRepository(AtomicJsonFileStore fileStore) {
+    public JsonQuotaSnapshotRepository(AtomicFileStore fileStore) {
         this.fileStore = fileStore;
     }
 
@@ -27,7 +28,7 @@ public sealed class JsonQuotaSnapshotRepository : IQuotaSnapshotRepository {
     ) {
         ValidateAccountId(accountId);
         string relativePath = GetRelativePath(accountId);
-        AtomicJsonFileStore.ReadResult file = await fileStore
+        FileReadResult file = await fileStore
             .ReadAsync(relativePath, cancellationToken);
         if (!file.Exists) {
             return null;
@@ -39,7 +40,7 @@ public sealed class JsonQuotaSnapshotRepository : IQuotaSnapshotRepository {
             throw new InvalidDataException("Codex quota snapshot content or schema is invalid.");
         }
 
-        return new IQuotaSnapshotRepository.Snapshot(document.Snapshot, file.Sha256);
+        return new IQuotaSnapshotRepository.Snapshot(document.Snapshot, file.Sha256!);
     }
 
     /// <inheritdoc />
@@ -56,15 +57,15 @@ public sealed class JsonQuotaSnapshotRepository : IQuotaSnapshotRepository {
 
         string relativePath = GetRelativePath(snapshot.AccountId);
         byte[] content = JsonSerializer.SerializeToUtf8Bytes(new QuotaSnapshotDocument(1, snapshot), JsonOptions);
-        AtomicJsonFileStore.WriteResult write = await fileStore
-            .WriteAsync(relativePath, expectedSha256, content, IsValidDocument, cancellationToken);
-        if (!write.Saved) {
-            return new IQuotaSnapshotRepository.SaveResult(false, null, write.Conflict);
+        AtomicWriteResult write = await fileStore
+            .SaveExpectedAsync(relativePath, expectedSha256, content, IsValidDocument, cancellationToken);
+        if (write.Status != AtomicWriteStatus.Saved) {
+            return new IQuotaSnapshotRepository.SaveResult(false, null, write.Status == AtomicWriteStatus.Conflict);
         }
 
         return new IQuotaSnapshotRepository.SaveResult(
             true,
-            new IQuotaSnapshotRepository.Snapshot(snapshot, write.Sha256),
+            new IQuotaSnapshotRepository.Snapshot(snapshot, write.Sha256!),
             false
         );
     }

@@ -7,6 +7,7 @@ using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Settings;
 using CloudyWing.AiAccountManager.Desktop.Components.Pages;
+using CloudyWing.DesktopKit.Core;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
@@ -102,6 +103,31 @@ public sealed class AgyPageTests : ComponentTestBase {
 
         cut.WaitForAssertion(() => Assert.That(cut.FindAll(".quota-bar"), Has.Count.EqualTo(4)));
         Assert.That(usageClient.CallCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task Render_BelowFullWithEpochResetTime_ShowsUnknownResetTime() {
+        usageClient.Result = new AgyUsageResult(
+            AgyUsageOutcome.Success,
+            """
+            {"status":"SUCCESS","command":{"data":{"groups":[
+              {"name":"Gemini Models","buckets":[
+                {"window":"weekly","remaining_fraction":0.42,"reset_time":"1970-01-01T00:00:00Z"},
+                {"window":"5h","remaining_fraction":0.9,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}
+            """
+        );
+
+        IRenderedComponent<AgyPage> cut = await RenderPageAsync();
+
+        cut.WaitForAssertion(() => Assert.That(cut.FindAll(".quota-bar"), Has.Count.EqualTo(2)));
+        using (Assert.EnterMultipleScope()) {
+            Assert.That(
+                cut.FindAll(".quota-bar").Select(bar => bar.TextContent),
+                Has.All.Contains("重設：未知")
+            );
+            Assert.That(cut.Markup, Does.Not.Contain("額度充足"));
+            Assert.That(cut.Markup, Does.Not.Contain("1970"));
+        }
     }
 
     [Test]
@@ -222,7 +248,7 @@ public sealed class AgyPageTests : ComponentTestBase {
         AgyQuotaService quotaService = new(
             usageClient,
             repository,
-            new ExclusiveOperationCoordinator(),
+            new BusyCoordinator(),
             new FakeClock()
         );
         Context.Services.AddSingleton(settings);

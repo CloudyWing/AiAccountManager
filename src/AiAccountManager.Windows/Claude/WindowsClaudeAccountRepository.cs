@@ -6,8 +6,11 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Claude;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Security;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
+using CloudyWing.DesktopKit.Security;
 
 namespace CloudyWing.AiAccountManager.Windows.Claude;
 
@@ -23,7 +26,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
     private const int MaximumSnapshotBytes = 256 * 1024 * 1024;
     private const int MaximumTransactionBytes = 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
-    private readonly AtomicJsonFileStore fileStore;
+    private readonly AtomicFileStore fileStore;
     private readonly DpapiSecretProtector secretProtector;
     private readonly string dataRootPath;
 
@@ -33,18 +36,18 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
     /// <param name="dataDirectory">Claude profile 資料目錄。</param>
     /// <param name="fileStore">提供原子 JSON 寫入的檔案 store。</param>
     public WindowsClaudeAccountRepository(
-        CurrentUserDataDirectory dataDirectory,
-        AtomicJsonFileStore fileStore
+        UserDataDirectory dataDirectory,
+        AtomicFileStore fileStore
     ) {
         ArgumentNullException.ThrowIfNull(dataDirectory);
         this.fileStore = fileStore ?? throw new ArgumentNullException(nameof(fileStore));
         dataRootPath = dataDirectory.EnsureCreated();
-        secretProtector = new DpapiSecretProtector();
+        secretProtector = WindowsServiceCollectionExtensions.CreateSecretProtector();
     }
 
     /// <inheritdoc />
     public async Task<IClaudeAccountRepository.Snapshot> LoadProfilesAsync(CancellationToken cancellationToken) {
-        AtomicJsonFileStore.ReadResult file = await fileStore
+        FileReadResult file = await fileStore
             .ReadAsync(CatalogRelativePath, cancellationToken);
         if (!file.Exists) {
             return new IClaudeAccountRepository.Snapshot([], "");
@@ -64,7 +67,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
                 ? profile with { Status = ClaudeAccountProfile.VerificationStatus.Unknown }
                 : profile
         ).ToArray();
-        return new IClaudeAccountRepository.Snapshot(profiles, file.Sha256);
+        return new IClaudeAccountRepository.Snapshot(profiles, file.Sha256!);
     }
 
     /// <inheritdoc />
@@ -80,7 +83,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
         }
 
         string relativePath = GetSnapshotRelativePath(profile.ProfileId, profile.ProfileRevision);
-        AtomicJsonFileStore.ReadResult file = await fileStore.ReadAsync(relativePath, cancellationToken);
+        FileReadResult file = await fileStore.ReadAsync(relativePath, cancellationToken);
         if (!file.Exists) {
             throw new InvalidDataException("A Claude profile snapshot referenced by the catalog is missing.");
         }
@@ -150,18 +153,18 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             ? [.. current.Profiles, profile]
             : current.Profiles.Select(item => item.ProfileId == profile.ProfileId ? profile : item).ToArray();
         byte[] catalogContent = JsonSerializer.SerializeToUtf8Bytes(new CatalogDocument(1, profiles), JsonOptions);
-        AtomicJsonFileStore.WriteResult write = await fileStore.WriteAsync(
+        AtomicWriteResult write = await fileStore.SaveExpectedAsync(
             CatalogRelativePath,
             string.IsNullOrEmpty(expectedSha256) ? null : expectedSha256,
             catalogContent,
             IsValidCatalogContent,
             cancellationToken
         );
-        if (!write.Saved) {
+        if (write.Status != AtomicWriteStatus.Saved) {
             return new IClaudeAccountRepository.SaveResult(false, null, true);
         }
 
-        IClaudeAccountRepository.Snapshot updated = new(profiles, write.Sha256);
+        IClaudeAccountRepository.Snapshot updated = new(profiles, write.Sha256!);
         return new IClaudeAccountRepository.SaveResult(true, updated, false);
     }
 
@@ -198,14 +201,14 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
 
         ClaudeAccountProfile[] updatedProfiles = profiles.ToArray();
         byte[] catalogContent = JsonSerializer.SerializeToUtf8Bytes(new CatalogDocument(1, updatedProfiles), JsonOptions);
-        AtomicJsonFileStore.WriteResult write = await fileStore.WriteAsync(
+        AtomicWriteResult write = await fileStore.SaveExpectedAsync(
             CatalogRelativePath,
             expectedSha256,
             catalogContent,
             IsValidCatalogContent,
             cancellationToken
         );
-        if (!write.Saved) {
+        if (write.Status != AtomicWriteStatus.Saved) {
             return new IClaudeAccountRepository.SaveResult(false, null, true);
         }
 
@@ -213,13 +216,13 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             DeleteProfileSnapshots(removedProfileId);
         }
 
-        IClaudeAccountRepository.Snapshot updated = new(updatedProfiles, write.Sha256);
+        IClaudeAccountRepository.Snapshot updated = new(updatedProfiles, write.Sha256!);
         return new IClaudeAccountRepository.SaveResult(true, updated, false);
     }
 
     /// <inheritdoc />
     public async Task<ClaudeSwitchTransaction?> LoadSwitchTransactionAsync(CancellationToken cancellationToken) {
-        AtomicJsonFileStore.ReadResult file = await fileStore
+        FileReadResult file = await fileStore
             .ReadAsync(TransactionRelativePath, cancellationToken);
         if (!file.Exists) {
             return null;
@@ -242,7 +245,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             throw new ArgumentException("Claude switch journal is invalid.", nameof(transaction));
         }
 
-        AtomicJsonFileStore.ReadResult existing = await fileStore
+        FileReadResult existing = await fileStore
             .ReadAsync(TransactionRelativePath, cancellationToken);
         if (existing.Exists) {
             ClaudeSwitchTransaction current = ReadJournal(existing.Content);
@@ -268,21 +271,21 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             throw new InvalidDataException("Claude switch journal exceeded its supported size limit.");
         }
 
-        AtomicJsonFileStore.WriteResult write = await fileStore.WriteAsync(
+        AtomicWriteResult write = await fileStore.SaveExpectedAsync(
             TransactionRelativePath,
             existing.Exists ? existing.Sha256 : null,
             content,
             IsValidJournalContent,
             cancellationToken
         );
-        if (!write.Saved) {
+        if (write.Status != AtomicWriteStatus.Saved) {
             throw new IOException("Claude switch journal changed while it was being updated.");
         }
     }
 
     /// <inheritdoc />
     public async Task<ClaudeAddAccountSession?> LoadAddAccountSessionAsync(CancellationToken cancellationToken) {
-        AtomicJsonFileStore.ReadResult file = await fileStore
+        FileReadResult file = await fileStore
             .ReadAsync(AddAccountSessionRelativePath, cancellationToken);
         if (!file.Exists) {
             return null;
@@ -305,7 +308,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             throw new ArgumentException("Claude add-account journal is invalid.", nameof(session));
         }
 
-        AtomicJsonFileStore.ReadResult existing = await fileStore
+        FileReadResult existing = await fileStore
             .ReadAsync(AddAccountSessionRelativePath, cancellationToken);
         if (existing.Exists) {
             ClaudeAddAccountSession current = ReadAddAccountSession(existing.Content);
@@ -324,14 +327,14 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             throw new InvalidDataException("Claude add-account journal exceeded its supported size limit.");
         }
 
-        AtomicJsonFileStore.WriteResult write = await fileStore.WriteAsync(
+        AtomicWriteResult write = await fileStore.SaveExpectedAsync(
             AddAccountSessionRelativePath,
             existing.Exists ? existing.Sha256 : null,
             content,
             IsValidAddAccountSessionContent,
             cancellationToken
         );
-        if (!write.Saved) {
+        if (write.Status != AtomicWriteStatus.Saved) {
             throw new IOException("Claude add-account journal changed while it was being updated.");
         }
     }
@@ -352,7 +355,7 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
         ClaudeAccountProfile.DesktopSnapshot snapshot,
         CancellationToken cancellationToken
     ) {
-        AtomicJsonFileStore.ReadResult existing = await fileStore.ReadAsync(relativePath, cancellationToken);
+        FileReadResult existing = await fileStore.ReadAsync(relativePath, cancellationToken);
         if (existing.Exists) {
             ClaudeAccountProfile.DesktopSnapshot existingSnapshot = ReadSnapshot(existing.Content, profile);
             try {
@@ -372,14 +375,14 @@ public sealed class WindowsClaudeAccountRepository : IClaudeAccountRepository {
             return;
         }
 
-        AtomicJsonFileStore.WriteResult write = await fileStore.WriteAsync(
+        AtomicWriteResult write = await fileStore.SaveExpectedAsync(
             relativePath,
             null,
             content,
             IsValidSnapshotDocument,
             cancellationToken
         );
-        if (!write.Saved) {
+        if (write.Status != AtomicWriteStatus.Saved) {
             throw new IOException("A Claude profile snapshot revision could not be created.");
         }
     }

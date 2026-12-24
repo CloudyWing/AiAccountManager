@@ -89,7 +89,7 @@ public sealed class ClaudeQuotaScheduler : IDisposable {
 
     private async Task ExecuteLoopAsync(CancellationToken stoppingToken) {
         try {
-            await RefreshProfilesAsync(stoppingToken);
+            await RefreshAllAsync(stoppingToken);
         } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
             return;
         }
@@ -138,14 +138,22 @@ public sealed class ClaudeQuotaScheduler : IDisposable {
             }
 
             try {
-                await RefreshProfilesAsync(stoppingToken);
+                await RefreshAllAsync(stoppingToken);
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                 return;
             }
         }
     }
 
-    private async Task RefreshProfilesAsync(CancellationToken cancellationToken) {
+    /// <summary>
+    /// 逐一重新整理全部已保存 Claude 帳號的額度。單一帳號失敗時繼續處理下一個帳號。
+    /// </summary>
+    /// <remarks>
+    /// 可與排程同時呼叫，兩者的查詢由 <see cref="ClaudeOperationGate" /> 依序執行。
+    /// </remarks>
+    /// <param name="cancellationToken">取消重新整理的權杖。</param>
+    /// <exception cref="OperationCanceledException">呼叫端取消時。</exception>
+    public async Task RefreshAllAsync(CancellationToken cancellationToken) {
         IClaudeAccountRepository.Snapshot catalog;
         try {
             catalog = await accountRepository.LoadProfilesAsync(cancellationToken);

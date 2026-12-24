@@ -2,19 +2,20 @@ using System.IO;
 using System.Text.Json;
 using CloudyWing.AiAccountManager.Application.Notifications;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Windows.Notifications;
 
 /// <summary>以版本化 JSON 保存已通知的額度週期。</summary>
 public sealed class JsonNotificationDedupStore : INotificationDedupStore {
     private const string FileName = "notification-dedup.json";
-    private readonly AtomicJsonFileStore store;
+    private readonly AtomicFileStore store;
     private readonly SemaphoreSlim gate = new(1, 1);
     private string? sha256;
 
     /// <summary>初始化通知週期儲存。</summary>
     /// <param name="store">原子檔案儲存介面。</param>
-    public JsonNotificationDedupStore(AtomicJsonFileStore store) {
+    public JsonNotificationDedupStore(AtomicFileStore store) {
         this.store = store;
     }
 
@@ -22,7 +23,7 @@ public sealed class JsonNotificationDedupStore : INotificationDedupStore {
     public async Task<IReadOnlyCollection<string>> LoadAsync(CancellationToken cancellationToken) {
         await gate.WaitAsync(cancellationToken);
         try {
-            AtomicJsonFileStore.ReadResult result = await store.ReadAsync(FileName, cancellationToken);
+            FileReadResult result = await store.ReadAsync(FileName, cancellationToken);
             sha256 = result.Exists ? result.Sha256 : null;
             if (!result.Exists) {
                 return [];
@@ -42,10 +43,10 @@ public sealed class JsonNotificationDedupStore : INotificationDedupStore {
         await gate.WaitAsync(cancellationToken);
         try {
             byte[] content = JsonSerializer.SerializeToUtf8Bytes(new Document(1, keys.ToArray()));
-            AtomicJsonFileStore.WriteResult result = await store.WriteAsync(
+            AtomicWriteResult result = await store.SaveExpectedAsync(
                 FileName, sha256, content, bytes => JsonSerializer.Deserialize<Document>(bytes)?.SchemaVersion == 1, cancellationToken
             );
-            if (!result.Saved) {
+            if (result.Status != AtomicWriteStatus.Saved) {
                 throw new IOException("通知週期記錄已由其他程序修改。");
             }
             sha256 = result.Sha256;

@@ -103,7 +103,7 @@ public sealed class CodexQuotaScheduler : IDisposable {
         if (Volatile.Read(ref pauseCount) == 0) {
             try {
                 Task newsTask = resetNews?.RefreshAsync(stoppingToken) ?? Task.CompletedTask;
-                await RefreshCatalogAsync(stoppingToken);
+                await RefreshAllAsync(stoppingToken);
                 await newsTask;
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                 return;
@@ -159,7 +159,7 @@ public sealed class CodexQuotaScheduler : IDisposable {
 
             try {
                 Task newsTask = resetNews?.RefreshAsync(stoppingToken) ?? Task.CompletedTask;
-                await RefreshCatalogAsync(stoppingToken);
+                await RefreshAllAsync(stoppingToken);
                 await newsTask;
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                 return;
@@ -177,7 +177,15 @@ public sealed class CodexQuotaScheduler : IDisposable {
         stoppingCancellation?.Dispose();
     }
 
-    private async Task RefreshCatalogAsync(CancellationToken cancellationToken) {
+    /// <summary>
+    /// 逐一重新整理全部已保存 Codex 帳號的額度。單一帳號失敗時繼續處理下一個帳號。
+    /// </summary>
+    /// <remarks>
+    /// 可與排程同時呼叫，同一帳號共用進行中的查詢。排程暫停期間不查詢，已開始的這一輪在下一個帳號之前結束。
+    /// </remarks>
+    /// <param name="cancellationToken">取消重新整理的權杖。</param>
+    /// <exception cref="OperationCanceledException">呼叫端取消時。</exception>
+    public async Task RefreshAllAsync(CancellationToken cancellationToken) {
         IAccountCatalogRepository.Snapshot catalog;
         try {
             catalog = await catalogRepository.LoadAsync(cancellationToken);

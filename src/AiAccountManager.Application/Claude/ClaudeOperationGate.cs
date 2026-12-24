@@ -1,4 +1,5 @@
 using CloudyWing.AiAccountManager.Application.Operations;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Application.Claude;
 
@@ -7,13 +8,13 @@ namespace CloudyWing.AiAccountManager.Application.Claude;
 /// </summary>
 public sealed class ClaudeOperationGate {
     private readonly SemaphoreSlim operationSemaphore = new(1, 1);
-    private readonly ExclusiveOperationCoordinator operationCoordinator;
+    private readonly IBusyCoordinator operationCoordinator;
 
     /// <summary>
     /// 建立 Claude 操作閘門。
     /// </summary>
     /// <param name="operationCoordinator">應用程式更新與 profile 作業協調器。</param>
-    public ClaudeOperationGate(ExclusiveOperationCoordinator operationCoordinator) {
+    public ClaudeOperationGate(IBusyCoordinator operationCoordinator) {
         ArgumentNullException.ThrowIfNull(operationCoordinator);
         this.operationCoordinator = operationCoordinator;
     }
@@ -30,7 +31,7 @@ public sealed class ClaudeOperationGate {
         CancellationTokenSource? linkedCancellation = null;
         try {
             operationLease = await operationCoordinator
-                .EnterProfileOrQuotaOperationAsync(cancellationToken);
+                .BeginOperationAsync(new BusyOperationOptions(), cancellationToken);
             linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 operationLease.CancellationToken

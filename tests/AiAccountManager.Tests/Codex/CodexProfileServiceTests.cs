@@ -8,14 +8,17 @@ using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Security;
 using CloudyWing.AiAccountManager.Windows.Codex;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Codex;
 
 [TestFixture]
 public sealed class CodexProfileServiceTests {
-    internal static CodexProfileService CreateRenderingService() => new Fixture().Service;
+    internal static CodexProfileService CreateRenderingService(IBusyCoordinator? coordinator = null)
+        => new Fixture(coordinator).Service;
 
     [Test]
     public async Task MoveAsync_AccountIdMovesRequestedProfileAndPreservesProfileData() {
@@ -604,8 +607,8 @@ public sealed class CodexProfileServiceTests {
     [Test]
     public async Task WindowsStorageRoundTripsExistingProfileTransactionSchema() {
         string dataPath = Path.Combine(Path.GetTempPath(), "AiAccountManagerTests", Guid.NewGuid().ToString("N"));
-        CurrentUserDataDirectory dataDirectory = new(dataPath);
-        WindowsCodexProfileStorage storage = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(dataPath);
+        WindowsCodexProfileStorage storage = new(dataDirectory, new AtomicFileStore(dataDirectory));
         CodexProfileTransaction transaction = new(
             Guid.NewGuid(),
             Guid.NewGuid(),
@@ -662,8 +665,8 @@ public sealed class CodexProfileServiceTests {
     [Test]
     public async Task WindowsStorage_RemoveHomeAsync_DeletesNestedReadOnlyFilesWithinSelectedHome() {
         string dataPath = Path.Combine(Path.GetTempPath(), "AiAccountManagerTests", Guid.NewGuid().ToString("N"));
-        CurrentUserDataDirectory dataDirectory = new(dataPath);
-        WindowsCodexProfileStorage storage = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(dataPath);
+        WindowsCodexProfileStorage storage = new(dataDirectory, new AtomicFileStore(dataDirectory));
         Guid selectedAccountId = Guid.NewGuid();
         Guid otherAccountId = Guid.NewGuid();
         string selectedHomePath = storage.GetHomePath(selectedAccountId);
@@ -729,8 +732,8 @@ public sealed class CodexProfileServiceTests {
     [Test]
     public async Task WindowsStorage_RemoveHomeAsync_CanceledBeforeStartPreservesHomeAndAttributes() {
         string dataPath = Path.Combine(Path.GetTempPath(), "AiAccountManagerTests", Guid.NewGuid().ToString("N"));
-        CurrentUserDataDirectory dataDirectory = new(dataPath);
-        WindowsCodexProfileStorage storage = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(dataPath);
+        WindowsCodexProfileStorage storage = new(dataDirectory, new AtomicFileStore(dataDirectory));
         Guid accountId = Guid.NewGuid();
         string homePath = storage.GetHomePath(accountId);
         string readOnlyFilePath = Path.Combine(homePath, "plugins", ".git", "objects", "pack", "tmp_pack_cancelled");
@@ -766,8 +769,8 @@ public sealed class CodexProfileServiceTests {
     [Test]
     public async Task WindowsStorageLoadsPendingAddCleanupJournal() {
         string dataPath = Path.Combine(Path.GetTempPath(), "AiAccountManagerTests", Guid.NewGuid().ToString("N"));
-        CurrentUserDataDirectory dataDirectory = new(dataPath);
-        WindowsCodexProfileStorage storage = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(dataPath);
+        WindowsCodexProfileStorage storage = new(dataDirectory, new AtomicFileStore(dataDirectory));
         string[] stages = [
             "started",
             "home-created",
@@ -807,8 +810,8 @@ public sealed class CodexProfileServiceTests {
     [Test]
     public async Task WindowsStorageRejectsUnknownAddCleanupJournalStage() {
         string dataPath = Path.Combine(Path.GetTempPath(), "AiAccountManagerTests", Guid.NewGuid().ToString("N"));
-        CurrentUserDataDirectory dataDirectory = new(dataPath);
-        WindowsCodexProfileStorage storage = new(dataDirectory, new AtomicJsonFileStore(dataDirectory));
+        UserDataDirectory dataDirectory = WindowsServiceCollectionExtensions.CreateDataDirectory(dataPath);
+        WindowsCodexProfileStorage storage = new(dataDirectory, new AtomicFileStore(dataDirectory));
         CodexProfileTransaction transaction = new(
             Guid.NewGuid(),
             Guid.NewGuid(),
@@ -852,8 +855,15 @@ public sealed class CodexProfileServiceTests {
         );
     }
 
+    internal static Task<CodexAccountProfile> AddAccountAsync(
+        IBusyCoordinator coordinator,
+        CancellationToken cancellationToken
+    ) {
+        return new Fixture(coordinator).Service.AddAsync(null, cancellationToken);
+    }
+
     private sealed class Fixture {
-        public Fixture() {
+        public Fixture(IBusyCoordinator? coordinator = null) {
             Catalog = new InMemoryCatalogRepository();
             Storage = new FakeProfileStorage();
             Session = new FakeSession();
@@ -866,7 +876,7 @@ public sealed class CodexProfileServiceTests {
                 Browser,
                 new FakeFingerprinter(),
                 new FakeClock(),
-                new ExclusiveOperationCoordinator()
+                coordinator ?? new BusyCoordinator()
             );
         }
 

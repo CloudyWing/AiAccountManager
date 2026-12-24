@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
 using CloudyWing.AiAccountManager.Application.Accounts;
+using CloudyWing.AiAccountManager.Application.Operations;
 using CloudyWing.AiAccountManager.Application.Runtime;
 using CloudyWing.AiAccountManager.Application.Security;
+using CloudyWing.DesktopKit.Core;
 
 namespace CloudyWing.AiAccountManager.Application.Codex;
 
@@ -16,6 +18,8 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     private readonly ICodexDesktopProcessController processController;
     private readonly IIdentityFingerprinter identityFingerprinter;
     private readonly IClock clock;
+    private readonly ISessionEndingState sessionEndingState;
+    private readonly IBusyCoordinator busyCoordinator;
     private readonly SemaphoreSlim operationGate = new(1, 1);
 
     /// <summary>
@@ -27,13 +31,17 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     /// <param name="processController">Codex Desktop 程序控制 adapter。</param>
     /// <param name="identityFingerprinter">產生帳號身分指紋的服務。</param>
     /// <param name="clock">目前 UTC 時間來源。</param>
+    /// <param name="sessionEndingState">Windows 工作階段結束狀態。</param>
+    /// <param name="busyCoordinator">追蹤進行中作業的協調器。</param>
     public CodexDesktopSwitchService(
         IAccountCatalogRepository catalogRepository,
         ICodexDesktopSnapshotRepository snapshotRepository,
         ICodexDesktopAuthStore authStore,
         ICodexDesktopProcessController processController,
         IIdentityFingerprinter identityFingerprinter,
-        IClock clock
+        IClock clock,
+        ISessionEndingState sessionEndingState,
+        IBusyCoordinator busyCoordinator
     ) {
         this.catalogRepository = catalogRepository;
         this.snapshotRepository = snapshotRepository;
@@ -41,6 +49,8 @@ public sealed class CodexDesktopSwitchService : IDisposable {
         this.processController = processController;
         this.identityFingerprinter = identityFingerprinter;
         this.clock = clock;
+        this.sessionEndingState = sessionEndingState;
+        this.busyCoordinator = busyCoordinator;
     }
 
     /// <summary>
@@ -82,38 +92,36 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     /// </summary>
     /// <param name="cancellationToken">取消作業的權杖。</param>
     /// <returns>保存結果。</returns>
+    /// <exception cref="OperationCanceledException">應用程式停止接受作業，或保存前被取消。</exception>
     public async Task<OperationResult> CaptureCurrentAsync(CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken);
+        await using OperationScope scope = await EnterOperationAsync(cancellationToken);
+        cancellationToken = scope.CancellationToken;
+        if (await snapshotRepository.LoadJournalAsync(cancellationToken) is { } journal) {
+            ClearJournal(journal);
+            return Failed(Outcome.RecoveryRequired, "有尚未完成的 Codex Desktop 切換，請先還原 Desktop 登入。");
+        }
+
+        IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(cancellationToken);
+        ICodexDesktopAuthStore.ReadResult current = await authStore.ReadAsync(cancellationToken);
         try {
-            if (await snapshotRepository.LoadJournalAsync(cancellationToken) is { } journal) {
-                ClearJournal(journal);
-                return Failed(Outcome.RecoveryRequired, "有尚未完成的 Codex Desktop 切換，請先還原 Desktop 登入。");
+            if (current.Status != CodexLocalAuthReadStatus.Success || current.Content is null || current.Identity is null) {
+                return Failed(Outcome.CurrentLoginUnavailable, ReadFailureMessage(current.Status));
             }
 
-            IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(cancellationToken);
-            ICodexDesktopAuthStore.ReadResult current = await authStore.ReadAsync(cancellationToken);
-            try {
-                if (current.Status != CodexLocalAuthReadStatus.Success || current.Content is null || current.Identity is null) {
-                    return Failed(Outcome.CurrentLoginUnavailable, ReadFailureMessage(current.Status));
-                }
-
-                CodexAccountProfile? account = FindUniqueAccount(catalog.Accounts, current.Identity);
-                if (account is null) {
-                    return Failed(
-                        Outcome.CurrentLoginNotSaved,
-                        "Codex Desktop 目前登入的帳號沒有唯一對應的已保存帳號。請先以同一帳號加入額度帳號。"
-                    );
-                }
-
-                await snapshotRepository.SaveAsync(account.AccountId, current.Content, cancellationToken);
-                StateChanged?.Invoke(this, EventArgs.Empty);
-                return new(Outcome.Succeeded, account.AccountId, $"已保存 {DisplayName(account)} 的 Codex Desktop 登入。");
-            } finally {
-                Clear(current.Content);
-                current.Identity?.Clear();
+            CodexAccountProfile? account = FindUniqueAccount(catalog.Accounts, current.Identity);
+            if (account is null) {
+                return Failed(
+                    Outcome.CurrentLoginNotSaved,
+                    "Codex Desktop 目前登入的帳號沒有唯一對應的已保存帳號。請先以同一帳號加入額度帳號。"
+                );
             }
+
+            await snapshotRepository.SaveAsync(account.AccountId, current.Content, cancellationToken);
+            StateChanged?.Invoke(this, EventArgs.Empty);
+            return new(Outcome.Succeeded, account.AccountId, $"已保存 {DisplayName(account)} 的 Codex Desktop 登入。");
         } finally {
-            operationGate.Release();
+            Clear(current.Content);
+            current.Identity?.Clear();
         }
     }
 
@@ -123,23 +131,27 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     /// <param name="targetAccountId">目標 Codex 帳號識別碼。</param>
     /// <param name="cancellationToken">取消尚未寫入前作業的權杖。</param>
     /// <returns>切換結果。</returns>
+    /// <exception cref="OperationCanceledException">應用程式停止接受作業，或在寫入交易紀錄前被取消且未要求關閉 Codex Desktop。已要求關閉時改回傳 <see cref="Outcome.Cancelled" />。</exception>
     public async Task<OperationResult> SwitchAsync(Guid targetAccountId, CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken);
+        OperationScope scope = await EnterOperationAsync(cancellationToken);
         try {
-            return await SwitchCoreAsync(targetAccountId, cancellationToken);
+            return await SwitchCoreAsync(targetAccountId, scope.CancellationToken);
         } finally {
-            operationGate.Release();
+            await scope.DisposeAsync();
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
     /// <summary>
-    /// 以交易紀錄中的原始內容還原 `auth.json`，並刪除交易紀錄。
+    /// 處理尚未完成的切換。`auth.json` 不存在或仍是目標帳號的登入時寫回交易紀錄中的原始內容，已換成其他登入時保留目前內容，完成後刪除交易紀錄；
+    /// 無法讀取時不做任何變更並保留紀錄。
     /// </summary>
     /// <param name="cancellationToken">取消作業的權杖。</param>
     /// <returns>還原結果。</returns>
+    /// <exception cref="OperationCanceledException">應用程式停止接受作業，或還原前被取消。</exception>
     public async Task<OperationResult> RecoverAsync(CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken);
+        OperationScope scope = await EnterOperationAsync(cancellationToken);
+        cancellationToken = scope.CancellationToken;
         try {
             ICodexDesktopSnapshotRepository.SwitchJournal? journal = await snapshotRepository
                 .LoadJournalAsync(cancellationToken);
@@ -156,14 +168,12 @@ public sealed class CodexDesktopSwitchService : IDisposable {
                     );
                 }
 
-                await authStore.ReplaceAsync(journal.OriginalAuthContent, CancellationToken.None);
-                await snapshotRepository.DeleteJournalAsync(CancellationToken.None);
-                return new(Outcome.Succeeded, journal.SourceAccountId, "已還原切換前的 Codex Desktop 登入。");
+                return await RecoverStoppedAsync(journal, cancellationToken);
             } finally {
                 ClearJournal(journal);
             }
         } finally {
-            operationGate.Release();
+            await scope.DisposeAsync();
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
     }
@@ -173,12 +183,10 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     /// </summary>
     /// <param name="accountId">Codex 帳號識別碼。</param>
     /// <param name="cancellationToken">取消作業的權杖。</param>
+    /// <exception cref="OperationCanceledException">應用程式停止接受作業，或刪除前被取消。</exception>
     public async Task ForgetAsync(Guid accountId, CancellationToken cancellationToken) {
-        await operationGate.WaitAsync(cancellationToken);
-        try {
-            await snapshotRepository.DeleteAsync(accountId, cancellationToken);
-        } finally {
-            operationGate.Release();
+        await using (OperationScope scope = await EnterOperationAsync(cancellationToken)) {
+            await snapshotRepository.DeleteAsync(accountId, scope.CancellationToken);
         }
 
         StateChanged?.Invoke(this, EventArgs.Empty);
@@ -187,6 +195,110 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     /// <inheritdoc />
     public void Dispose() {
         operationGate.Dispose();
+    }
+
+    private async Task<OperationScope> EnterOperationAsync(CancellationToken cancellationToken) {
+        // 先等本服務的閘門再取得協調器租約，關閉流程只等待已經開始的作業。停止接受新作業後，取得租約會擲出取消例外。
+        await operationGate.WaitAsync(cancellationToken);
+        try {
+            IOperationLease lease = await busyCoordinator
+                .BeginOperationAsync(new BusyOperationOptions(), cancellationToken);
+            return new OperationScope(
+                operationGate,
+                lease,
+                CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.CancellationToken)
+            );
+        } catch {
+            operationGate.Release();
+            throw;
+        }
+    }
+
+    private async Task<OperationResult> RecoverStoppedAsync(
+        ICodexDesktopSnapshotRepository.SwitchJournal journal,
+        CancellationToken cancellationToken
+    ) {
+        // 只有讀取接受取消；開始寫入後做完，取消例外因此代表沒有任何變更。
+        IAccountCatalogRepository.Snapshot catalog = await catalogRepository.LoadAsync(cancellationToken);
+        ICodexDesktopAuthStore.ReadResult current = await authStore.ReadAsync(cancellationToken);
+        try {
+            if (current.Status == CodexLocalAuthReadStatus.FileMissing) {
+                return await RestoreOriginalAsync(journal);
+            }
+
+            CodexAccountProfile? account = null;
+            if (current.Status == CodexLocalAuthReadStatus.Success
+                && current.Content is not null && current.Identity is not null
+            ) {
+                if (current.Content.AsSpan().SequenceEqual(journal.OriginalAuthContent)) {
+                    await EnsureSourceSnapshotAsync(journal, catalog);
+                    await snapshotRepository.DeleteJournalAsync(CancellationToken.None);
+                    return new(Outcome.Succeeded, journal.SourceAccountId, "已還原切換前的 Codex Desktop 登入。");
+                }
+
+                account = FindUniqueAccount(catalog.Accounts, current.Identity)
+                    ?? FindSwitchTarget(catalog.Accounts, journal, current.Identity);
+                if (account is not null) {
+                    await snapshotRepository.SaveAsync(account.AccountId, current.Content, CancellationToken.None);
+                    if (account.AccountId == journal.TargetAccountId) {
+                        return await RestoreOriginalAsync(journal);
+                    }
+                }
+            } else if (current.Status != CodexLocalAuthReadStatus.UnsupportedAuth) {
+                return Failed(
+                    Outcome.CurrentLoginUnavailable,
+                    $"{ReadFailureMessage(current.Status)}尚未還原。請在 Codex Desktop 重新登入或登出後，再還原 Desktop 登入。"
+                );
+            }
+
+            // 目前的登入比交易紀錄新，保留不覆寫。
+            await EnsureSourceSnapshotAsync(journal, catalog);
+            await snapshotRepository.DeleteJournalAsync(CancellationToken.None);
+            string message = "已保留 Codex Desktop 目前的登入，未還原切換前的登入。";
+            CodexAccountProfile? source = catalog.Accounts
+                .FirstOrDefault(candidate => candidate.AccountId == journal.SourceAccountId);
+            if (account is null && source is not null) {
+                message += $"{DisplayName(source)} 的登入仍保存在本工具。";
+            }
+
+            return new(Outcome.Succeeded, account?.AccountId, message);
+        } finally {
+            Clear(current.Content);
+            current.Identity?.Clear();
+        }
+    }
+
+    private async Task<OperationResult> RestoreOriginalAsync(ICodexDesktopSnapshotRepository.SwitchJournal journal) {
+        // 讀取後 Codex Desktop 可能已啟動並更新登入，寫回前再確認一次。
+        if (!await IsStoppedAsync(CancellationToken.None)) {
+            return Failed(
+                Outcome.DesktopNotClosed,
+                "Codex Desktop 在還原期間啟動，尚未還原。請完全結束 Codex Desktop（含系統匣）後再試。"
+            );
+        }
+
+        await authStore.ReplaceAsync(journal.OriginalAuthContent, CancellationToken.None);
+        await snapshotRepository.DeleteJournalAsync(CancellationToken.None);
+        return new(Outcome.Succeeded, journal.SourceAccountId, "已還原切換前的 Codex Desktop 登入。");
+    }
+
+    private async Task EnsureSourceSnapshotAsync(
+        ICodexDesktopSnapshotRepository.SwitchJournal journal,
+        IAccountCatalogRepository.Snapshot catalog
+    ) {
+        // 不寫回原始內容就刪除交易紀錄時，紀錄可能是來源帳號登入的唯一副本。既有快照不覆寫。
+        if (!catalog.Accounts.Any(account => account.AccountId == journal.SourceAccountId)) {
+            return;
+        }
+
+        IReadOnlySet<Guid> saved = await snapshotRepository.ListAsync(CancellationToken.None);
+        if (!saved.Contains(journal.SourceAccountId)) {
+            await snapshotRepository.SaveAsync(
+                journal.SourceAccountId,
+                journal.OriginalAuthContent,
+                CancellationToken.None
+            );
+        }
     }
 
     private async Task<OperationResult> SwitchCoreAsync(Guid targetAccountId, CancellationToken cancellationToken) {
@@ -243,49 +355,61 @@ public sealed class CodexDesktopSwitchService : IDisposable {
 
             bool relaunch = status == CodexDesktopProcessStatus.Running;
             string? appUserModelId = null;
-            if (relaunch) {
-                ICodexDesktopProcessController.CloseResult close = await processController
-                    .CloseGracefullyAsync(CloseTimeout, cancellationToken);
-                appUserModelId = close.AppUserModelId;
-                if (!close.Closed) {
-                    return Failed(
-                        Outcome.DesktopNotClosed,
-                        "Codex Desktop 未在時限內結束，未進行切換。請從視窗或系統匣完全結束 Codex Desktop 後重試。"
-                    );
-                }
-            }
-
-            if (!await IsStoppedAsync(cancellationToken)) {
-                return Failed(Outcome.DesktopNotClosed, "Codex Desktop 在關閉後又重新啟動，未進行切換。");
-            }
-
-            ICodexDesktopAuthStore.ReadResult closed = await authStore.ReadAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             try {
-                if (closed.Status != CodexLocalAuthReadStatus.Success || closed.Content is null || closed.Identity is null
-                    || !IdentityMatches(closed.Identity, source)) {
-                    return Failed(Outcome.CurrentLoginUnavailable, "關閉 Codex Desktop 後登入資料已改變，未進行切換。");
+                if (relaunch) {
+                    ICodexDesktopProcessController.CloseResult close = await CloseDesktopAsync(cancellationToken);
+                    appUserModelId = close.AppUserModelId;
+                    if (!close.Closed) {
+                        return Failed(
+                            Outcome.DesktopNotClosed,
+                            "Codex Desktop 未在時限內結束，未進行切換。請從視窗或系統匣完全結束 Codex Desktop 後重試。"
+                        );
+                    }
                 }
 
-                originalContent = closed.Content.ToArray();
-            } finally {
-                Clear(closed.Content);
-                closed.Identity?.Clear();
-            }
+                if (!await IsStoppedAsync(cancellationToken)) {
+                    return Failed(Outcome.DesktopNotClosed, "Codex Desktop 在關閉後又重新啟動，未進行切換。");
+                }
 
-            await snapshotRepository.SaveAsync(source.AccountId, originalContent, cancellationToken);
-            ICodexDesktopSnapshotRepository.SwitchJournal journal = new(
-                Guid.NewGuid(),
-                source.AccountId,
-                target.AccountId,
-                originalContent.ToArray(),
-                relaunch,
-                appUserModelId,
-                clock.UtcNow
-            );
-            try {
-                await snapshotRepository.SaveJournalAsync(journal, cancellationToken);
-            } finally {
-                ClearJournal(journal);
+                ICodexDesktopAuthStore.ReadResult closed = await authStore.ReadAsync(cancellationToken);
+                try {
+                    if (closed.Status != CodexLocalAuthReadStatus.Success || closed.Content is null
+                        || closed.Identity is null || !IdentityMatches(closed.Identity, source)) {
+                        return Failed(Outcome.CurrentLoginUnavailable, "關閉 Codex Desktop 後登入資料已改變，未進行切換。");
+                    }
+
+                    originalContent = closed.Content.ToArray();
+                } finally {
+                    Clear(closed.Content);
+                    closed.Identity?.Clear();
+                }
+
+                await snapshotRepository.SaveAsync(source.AccountId, originalContent, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                ICodexDesktopSnapshotRepository.SwitchJournal journal = new(
+                    Guid.NewGuid(),
+                    source.AccountId,
+                    target.AccountId,
+                    originalContent.ToArray(),
+                    relaunch,
+                    appUserModelId,
+                    clock.UtcNow
+                );
+                try {
+                    // 交易紀錄的寫入不接受取消，避免紀錄是否落地取決於存放區的實作。
+                    await snapshotRepository.SaveJournalAsync(journal, CancellationToken.None);
+                } finally {
+                    ClearJournal(journal);
+                }
+            } catch (OperationCanceledException) when (relaunch && cancellationToken.IsCancellationRequested) {
+                // 已要求關閉 Codex Desktop 而登入資料尚未變更。一般關閉時重新開啟，登出或關機時不開。
+                string cancelled = "已取消切換，Codex Desktop 登入沒有變更。";
+                if (!await RelaunchAsync(relaunch, appUserModelId)) {
+                    cancelled += "Codex Desktop 可能已關閉，請手動開啟。";
+                }
+
+                return Failed(Outcome.Cancelled, cancelled);
             }
 
             string? failure = await ApplyTargetAsync(target, targetContent);
@@ -309,6 +433,21 @@ public sealed class CodexDesktopSwitchService : IDisposable {
             Clear(targetContent);
             Clear(originalContent);
         }
+    }
+
+    private async Task<ICodexDesktopProcessController.CloseResult> CloseDesktopAsync(
+        CancellationToken cancellationToken
+    ) {
+        // 一般關閉視窗時讓關閉要求做完，才能取得重新開啟所需的 AUMID，等待上限仍是 `CloseTimeout`。
+        // 登出或關機時不需要重新開啟，立即取消等待。
+        using CancellationTokenSource closeCancellation = new();
+        using CancellationTokenRegistration registration = cancellationToken.Register(() => {
+            if (sessionEndingState.IsSessionEnding) {
+                closeCancellation.Cancel();
+            }
+        });
+
+        return await processController.CloseGracefullyAsync(CloseTimeout, closeCancellation.Token);
     }
 
     private async Task<string?> ApplyTargetAsync(CodexAccountProfile target, byte[] targetContent) {
@@ -360,7 +499,8 @@ public sealed class CodexDesktopSwitchService : IDisposable {
             return true;
         }
 
-        if (string.IsNullOrWhiteSpace(appUserModelId)) {
+        // 登出或關機時不重新啟動 Codex Desktop，由呼叫端走啟動失敗的收尾。
+        if (string.IsNullOrWhiteSpace(appUserModelId) || sessionEndingState.IsSessionEnding) {
             return false;
         }
 
@@ -394,6 +534,19 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     ) {
         CodexAccountProfile[] matches = accounts.Where(account => IdentityMatches(identity, account)).ToArray();
         return matches.Length == 1 ? matches[0] : null;
+    }
+
+    private CodexAccountProfile? FindSwitchTarget(
+        IReadOnlyList<CodexAccountProfile> accounts,
+        ICodexDesktopSnapshotRepository.SwitchJournal journal,
+        CodexLocalAuthIdentity identity
+    ) {
+        // 同一身分可能保存成多個帳號，交易紀錄可指出其中哪一個是切換目標。
+        // 切換前的帳號也是同一身分時，無法分辨目前的登入屬於哪一方，視為沒有對應。
+        CodexAccountProfile[] matches = accounts.Where(account => IdentityMatches(identity, account)).ToArray();
+        return Array.Exists(matches, account => account.AccountId == journal.SourceAccountId)
+            ? null
+            : Array.Find(matches, account => account.AccountId == journal.TargetAccountId);
     }
 
     private bool IdentityMatches(CodexLocalAuthReadResult result, CodexAccountProfile account) {
@@ -464,7 +617,10 @@ public sealed class CodexDesktopSwitchService : IDisposable {
         DesktopNotClosed,
 
         /// <summary>寫入後失敗並已嘗試還原。</summary>
-        RolledBack
+        RolledBack,
+
+        /// <summary>要求關閉 Codex Desktop 之後、寫入交易紀錄之前被取消，登入資料未變更。</summary>
+        Cancelled
     }
 
     /// <summary>
@@ -483,4 +639,24 @@ public sealed class CodexDesktopSwitchService : IDisposable {
     public sealed record SwitchState(IReadOnlySet<Guid> AccountsWithSnapshot, bool RecoveryRequired);
 
     private sealed record JournalReference(Guid SourceAccountId, Guid TargetAccountId);
+
+    private sealed class OperationScope : IAsyncDisposable {
+        private readonly SemaphoreSlim gate;
+        private readonly IOperationLease lease;
+        private readonly CancellationTokenSource linked;
+
+        public OperationScope(SemaphoreSlim gate, IOperationLease lease, CancellationTokenSource linked) {
+            this.gate = gate;
+            this.lease = lease;
+            this.linked = linked;
+        }
+
+        public CancellationToken CancellationToken => linked.Token;
+
+        public async ValueTask DisposeAsync() {
+            linked.Dispose();
+            await lease.DisposeAsync();
+            gate.Release();
+        }
+    }
 }

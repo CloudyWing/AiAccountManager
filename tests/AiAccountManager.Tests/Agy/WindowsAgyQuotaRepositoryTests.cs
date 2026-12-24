@@ -1,7 +1,9 @@
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Agy;
 using CloudyWing.AiAccountManager.Windows.Agy;
+using CloudyWing.AiAccountManager.Windows.DependencyInjection;
 using CloudyWing.AiAccountManager.Windows.Storage;
+using CloudyWing.DesktopKit.Core;
 using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Agy;
@@ -16,7 +18,7 @@ public sealed class WindowsAgyQuotaRepositoryTests {
     [SetUp]
     public void SetUp() {
         rootPath = Path.Combine(Path.GetTempPath(), "AiAccountManagerTests", Guid.NewGuid().ToString("N"));
-        repository = new JsonAgyQuotaRepository(new AtomicJsonFileStore(new CurrentUserDataDirectory(rootPath)));
+        repository = new JsonAgyQuotaRepository(new AtomicFileStore(WindowsServiceCollectionExtensions.CreateDataDirectory(rootPath)));
     }
 
     [TearDown]

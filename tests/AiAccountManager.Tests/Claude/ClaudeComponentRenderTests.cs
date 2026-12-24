@@ -1,15 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Reflection;
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
-using Microsoft.AspNetCore.Components.Web.HtmlRendering;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using Microsoft.JSInterop;
-using MudBlazor;
-using MudBlazor.Services;
-using NUnit.Framework;
 using CloudyWing.AiAccountManager.Application.Accounts;
 using CloudyWing.AiAccountManager.Application.Claude;
 using CloudyWing.AiAccountManager.Application.Codex;
@@ -22,6 +13,16 @@ using CloudyWing.AiAccountManager.Desktop.Components.Claude;
 using CloudyWing.AiAccountManager.Desktop.Components.Codex;
 using CloudyWing.AiAccountManager.Desktop.Components.Pages;
 using CloudyWing.AiAccountManager.Tests.Codex;
+using CloudyWing.DesktopKit.Core;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Components.Web.HtmlRendering;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
+using MudBlazor;
+using MudBlazor.Services;
+using NUnit.Framework;
 
 namespace CloudyWing.AiAccountManager.Tests.Claude;
 
@@ -1139,9 +1140,101 @@ public sealed class ClaudeComponentRenderTests {
         Assert.That(html, Does.Contain("70% 剩餘"));
     }
 
+    [TestCase("CaptureDesktopLoginAsync", "已取消保存 Codex Desktop 登入。")]
+    [TestCase("RecoverDesktopAsync", "已取消還原 Codex Desktop 登入，尚未還原。")]
+    public async Task CodexPage_DesktopActionWhileClosing_ShowsCancelledMessageAsync(string method, string expected) {
+        QuotaTestContext context = new();
+        SettingsService settings = new(context.SettingsRepository, context.Catalog);
+        await settings.InitializeAsync(CancellationToken.None);
+        BusyCoordinator coordinator = new();
+        await using ServiceProvider services = CreateCodexPageServices(
+            context, settings, new TestResetNewsClient(), CodexDesktopSwitchServiceTests.CreateRenderingService(coordinator)
+        );
+        await using HtmlRenderer renderer = new(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<CodexPage>());
+        CodexPage page = (CodexPage)services.GetRequiredService<RecordingComponentActivator>().GetPage<CodexPage>();
+        coordinator.StopAccepting(new StopAcceptingOptions { CancelActiveOperations = true });
+
+        await InvokePageTaskAsync(renderer, page, method);
+
+        Assert.That(GetPageField<string>(page, "operationError"), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task CodexPage_SwitchWhileClosing_ShowsCancelledMessageAsync() {
+        QuotaTestContext context = new();
+        SettingsService settings = new(context.SettingsRepository, context.Catalog);
+        await settings.InitializeAsync(CancellationToken.None);
+        BusyCoordinator coordinator = new();
+        await using ServiceProvider services = CreateCodexPageServices(
+            context, settings, new TestResetNewsClient(), CodexDesktopSwitchServiceTests.CreateRenderingService(coordinator)
+        );
+        await using HtmlRenderer renderer = new(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<CodexPage>());
+        CodexPage page = (CodexPage)services.GetRequiredService<RecordingComponentActivator>().GetPage<CodexPage>();
+        typeof(CodexPage)
+            .GetField("switchTargetAccountId", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(page, context.Account.AccountId);
+        coordinator.StopAccepting(new StopAcceptingOptions { CancelActiveOperations = true });
+
+        await InvokePageTaskAsync(renderer, page, "ConfirmSwitchAsync");
+
+        Assert.That(
+            GetPageField<string>(page, "operationError"), Is.EqualTo("已取消切換，Codex Desktop 登入沒有變更。")
+        );
+    }
+
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public async Task CodexPage_RemoveAccountWhileClosing_DoesNotThrowAsync(
+        bool profileRejected, bool desktopRejected
+    ) {
+        QuotaTestContext context = new();
+        SettingsService settings = new(context.SettingsRepository, context.Catalog);
+        await settings.InitializeAsync(CancellationToken.None);
+        BusyCoordinator profileCoordinator = new();
+        BusyCoordinator desktopCoordinator = new();
+        await using ServiceProvider services = CreateCodexPageServices(
+            context, settings, new TestResetNewsClient(),
+            CodexDesktopSwitchServiceTests.CreateRenderingService(desktopCoordinator),
+            CodexProfileServiceTests.CreateRenderingService(profileCoordinator)
+        );
+        await using HtmlRenderer renderer = new(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<CodexPage>());
+        CodexPage page = (CodexPage)services.GetRequiredService<RecordingComponentActivator>().GetPage<CodexPage>();
+        if (profileRejected) {
+            profileCoordinator.StopAccepting(new StopAcceptingOptions { CancelActiveOperations = true });
+        }
+
+        if (desktopRejected) {
+            desktopCoordinator.StopAccepting(new StopAcceptingOptions { CancelActiveOperations = true });
+        }
+
+        await InvokePageTaskAsync(renderer, page, "RemoveAccountAsync", context.Account.AccountId);
+
+        Assert.That(
+            GetPageField<string>(page, "operationError"),
+            Is.EqualTo(profileRejected ? "已取消移除帳號。請重新整理後確認帳號狀態。" : null)
+        );
+    }
+
+    private static Task InvokePageTaskAsync(
+        HtmlRenderer renderer, CodexPage page, string method, params object[] arguments
+    ) {
+        return renderer.Dispatcher.InvokeAsync(async () => await (Task)typeof(CodexPage)
+            .GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(page, arguments)!);
+    }
+
+    private static T? GetPageField<T>(CodexPage page, string name) where T : class {
+        return (T?)typeof(CodexPage)
+            .GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(page);
+    }
+
     private static ServiceProvider CreateCodexPageServices(
         QuotaTestContext context, SettingsService settings, TestResetNewsClient news,
-        CodexDesktopSwitchService? desktopSwitch = null
+        CodexDesktopSwitchService? desktopSwitch = null, CodexProfileService? profiles = null
     ) {
         return AddClaudeComponentRenderingServices(new ServiceCollection())
             .AddSingleton(settings)
@@ -1153,7 +1246,7 @@ public sealed class ClaudeComponentRenderTests {
             .AddSingleton<ICodexResetCreditDelay, TestCreditDelay>()
             .AddSingleton<CodexResetCreditAutoUseService>()
             .AddSingleton(CodexLocalIdentityServiceTests.CreateRenderingService([context.Account]))
-            .AddSingleton(CodexProfileServiceTests.CreateRenderingService())
+            .AddSingleton(profiles ?? CodexProfileServiceTests.CreateRenderingService())
             .AddSingleton(desktopSwitch ?? CodexDesktopSwitchServiceTests.CreateRenderingService())
             .BuildServiceProvider();
     }
@@ -1237,7 +1330,7 @@ public sealed class ClaudeComponentRenderTests {
         FakeProcessController processController = new(processStatus);
         FakeOAuthClient oauthClient = new() { ProfileOutcome = profileOutcome };
         FakeIdentityFingerprinter identityFingerprinter = new();
-        ClaudeOperationGate operationGate = new(new ExclusiveOperationCoordinator());
+        ClaudeOperationGate operationGate = new(new BusyCoordinator());
         quotaRepository ??= new();
         ClaudeSessionHistorySyncService historyService = new(new FakeSessionHistoryStore(throwOnCleanup));
 
@@ -1260,7 +1353,8 @@ public sealed class ClaudeComponentRenderTests {
             identityFingerprinter,
             accounts,
             operationGate,
-            clock
+            clock,
+            new ClaudeTestSessionEndingState()
         );
         ClaudeDesktopSwitchService switches = new(
             accountRepository,
@@ -1271,7 +1365,8 @@ public sealed class ClaudeComponentRenderTests {
             identityFingerprinter,
             historyService,
             operationGate,
-            clock
+            clock,
+            new ClaudeTestSessionEndingState()
         );
         ClaudeQuotaService quotas = new(
             accountRepository,
